@@ -43,3 +43,7 @@ A Flask-based ChatGPT-style assistant website using OpenRouter for AI model acce
 This starter version includes a responsive chat UI, OpenRouter connection, model configuration, request validation and browser-local chat history. Accounts, server-side persistent chat storage, file uploads, image understanding, voice and web search are not implemented yet.
 
 Never commit `.env` or expose API keys in frontend JavaScript.
+
+
+### Image generation
+The Images workspace uses OpenRouter's dedicated Images API. Set `OPENROUTER_API_KEY` and optionally `OPENROUTER_IMAGE_MODEL` in Render Environment. Image generation is not included in the free text-model quota and may consume paid OpenRouter credits. Check the selected model's current price before use. The default model is `black-forest-labs/flux.2-klein-4b`; change it to an image model currently listed by OpenRouter if needed.

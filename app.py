@@ -4,7 +4,7 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from dotenv import load_dotenv
 
-from ai_engine import get_ai_response
+from ai_engine import get_ai_response, generate_image
 
 load_dotenv()
 
@@ -76,6 +76,30 @@ def chat():
             "success": False,
             "error": "Something went wrong. Please try again."
         }), 500
+
+
+@app.route("/api/images/generate", methods=["POST"])
+@limiter.limit("5 per hour")
+def image_generate():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Invalid request. Please refresh and try again."}), 400
+
+    prompt = data.get("prompt")
+    aspect_ratio = data.get("aspect_ratio", "1:1")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return jsonify({"success": False, "error": "Please describe the image you want."}), 400
+    if len(prompt.strip()) > 3000:
+        return jsonify({"success": False, "error": "Image description is too long (maximum 3000 characters)."}), 400
+
+    try:
+        result = generate_image(prompt.strip(), aspect_ratio)
+        return jsonify({"success": True, **result})
+    except RuntimeError as error:
+        return jsonify({"success": False, "error": str(error)}), 502
+    except Exception:
+        app.logger.exception("Unexpected image generation error")
+        return jsonify({"success": False, "error": "Image generation failed unexpectedly. Check Render Logs."}), 500
 
 
 @app.route("/api/health")
