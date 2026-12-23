@@ -3,3 +3,6 @@ gunicorn
 python-dotenv
 requests
 Flask-Limiter
+beautifulsoup4
+pypdf
+python-docx
