@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#090d18">
+    <title>JARVIS — Your Intelligent AI</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<div class="app">
+    <aside class="sidebar" id="sidebar">
+        <div class="brand"><div class="brand-icon">✦</div><span>JARVIS AI</span></div>
+        <button class="new-chat" id="newChat"><span>＋</span> New Chat</button>
+        <div class="sidebar-label">YOUR WORKSPACE</div>
+        <div class="chat-history" id="chatHistory">
+            <div class="empty-history">Your chats will appear here.</div>
+        </div>
+        <div class="sidebar-bottom">
+            <div class="status"><span class="online-dot"></span> JARVIS SYSTEM ONLINE</div>
+            <div class="version">JARVIS AI · VERSION 1.0</div>
+        </div>
+    </aside>
+
+    <main class="main">
+        <header class="topbar">
+            <button class="menu-button" id="menuButton" aria-label="Open menu">☰</button>
+            <div class="topbar-title">JARVIS Assistant</div>
+            <div class="topbar-right"><span class="model-indicator">HYBRID AI</span></div>
+        </header>
+
+        <section class="chat-area" id="chatArea">
+            <div class="welcome" id="welcome">
+                <div class="welcome-orb">✦</div>
+                <p class="eyebrow">YOUR INTELLIGENT ASSISTANT</p>
+                <h1>At your service.<br><span>What shall we work on?</span></h1>
+                <p class="welcome-description">Ask questions, explore ideas, or build something amazing.</p>
+                <div class="suggestions">
+                    <button class="suggestion" data-prompt="Explain artificial intelligence simply.">
+                        <span>🧠</span><div><strong>Learn something</strong><small>Explain a complex topic</small></div>
+                    </button>
+                    <button class="suggestion" data-prompt="Help me build a Python project.">
+                        <span>💻</span><div><strong>Write code</strong><small>Create a programming project</small></div>
+                    </button>
+                    <button class="suggestion" data-prompt="Give me some creative project ideas.">
+                        <span>💡</span><div><strong>Get creative</strong><small>Discover new possibilities</small></div>
+                    </button>
+                    <button class="suggestion" data-prompt="Help me make a study plan.">
+                        <span>📚</span><div><strong>Study smarter</strong><small>Organize your learning</small></div>
+                    </button>
+                </div>
+            </div>
+            <div class="messages" id="messages"></div>
+        </section>
+
+        <footer class="composer-section">
+            <div class="composer">
+                <textarea id="messageInput" placeholder="Message JARVIS..." rows="1"
+                          maxlength="12000" aria-label="Your message"></textarea>
+                <button id="sendButton" class="send-button" aria-label="Send message">↑</button>
+            </div>
+            <p class="disclaimer">JARVIS can make mistakes. Verify important information.</p>
+        </footer>
+    </main>
+</div>
+<div class="mobile-overlay" id="mobileOverlay"></div>
+<script src="{{ url_for('static', filename='js/script.js') }}"></script>
+</body>
+</html>
