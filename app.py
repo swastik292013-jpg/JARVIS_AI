@@ -12,7 +12,7 @@ from flask import Flask, render_template, request, jsonify, session
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import Index
+from sqlalchemy import Index, make_url
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
@@ -20,11 +20,10 @@ from ai_engine import get_ai_response
 
 
 # =========================================================
-# ENVIRONMENT AND CONFIGURATION
+# CONFIGURATION
 # =========================================================
 
 load_dotenv()
-
 logging.basicConfig(level=logging.INFO)
 
 app = Flask(__name__)
@@ -39,13 +38,17 @@ app.config.update(
     SECRET_KEY=secret_key,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() == "true",
+    SESSION_COOKIE_SECURE=os.getenv(
+        "COOKIE_SECURE",
+        "true" if os.getenv("RENDER") else "false"
+    ).lower() == "true",
     PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     MAX_CONTENT_LENGTH=40 * 1024 * 1024,
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
 )
 
+# Database configuration
 database_url = os.getenv("DATABASE_URL", "").strip()
 
 if database_url:
@@ -58,8 +61,31 @@ if database_url:
             "postgresql://", "postgresql+psycopg://", 1
         )
 
+    try:
+        parsed_url = make_url(database_url)
+    except Exception as error:
+        raise RuntimeError(
+            "DATABASE_URL is invalid. Check the Render PostgreSQL URL."
+        ) from error
+
+    if parsed_url.drivername not in (
+        "postgresql+psycopg",
+        "sqlite",
+    ):
+        raise RuntimeError(
+            "Unsupported DATABASE_URL driver. Use Render PostgreSQL "
+            "Internal Database URL."
+        )
+
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
+
 else:
+    if os.getenv("RENDER"):
+        raise RuntimeError(
+            "DATABASE_URL is missing. Add your Render PostgreSQL "
+            "Internal Database URL in Environment Variables."
+        )
+
     db_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "jarvis.db"
@@ -88,6 +114,7 @@ class User(db.Model):
     email = db.Column(db.String(160), unique=True, nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     memory_text = db.Column(db.Text, nullable=False, default="")
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -106,18 +133,22 @@ class Chat(db.Model):
     __tablename__ = "chats"
 
     id = db.Column(db.Integer, primary_key=True)
+
     user_id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
     )
+
     title = db.Column(db.String(180), nullable=False, default="New Chat")
     messages_json = db.Column(db.Text, nullable=False, default="[]")
+
     created_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
     updated_at = db.Column(
         db.DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -127,7 +158,6 @@ class Chat(db.Model):
 
 
 Index("ix_chats_user_updated", Chat.user_id, Chat.updated_at)
-
 
 with app.app_context():
     db.create_all()
@@ -176,10 +206,16 @@ def login_required(function):
 
 
 def safe_ai_response(messages, user_memory=""):
-    result = get_ai_response(
-        messages,
-        user_memory=user_memory or "",
-    )
+    try:
+        result = get_ai_response(
+            messages,
+            user_memory=user_memory or "",
+        )
+    except Exception as error:
+        app.logger.exception("AI engine failed")
+        raise RuntimeError(
+            "AI service is temporarily unavailable. Please try again."
+        ) from error
 
     if not isinstance(result, dict):
         raise RuntimeError("Invalid response from AI engine.")
@@ -193,6 +229,14 @@ def safe_ai_response(messages, user_memory=""):
         "answer": str(answer),
         "model": str(result.get("model", "Unknown")),
     }
+
+
+def get_chat_messages(chat):
+    try:
+        messages = json.loads(chat.messages_json or "[]")
+        return messages if isinstance(messages, list) else []
+    except (TypeError, ValueError):
+        return []
 
 
 # =========================================================
@@ -211,7 +255,6 @@ def home():
 @app.route("/api/auth/register", methods=["POST"])
 @limiter.limit("5 per hour")
 def register():
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -269,7 +312,6 @@ def register():
 @app.route("/api/auth/login", methods=["POST"])
 @limiter.limit("10 per minute")
 def login():
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -280,9 +322,7 @@ def login():
 
     user = User.query.filter_by(email=email).first()
 
-    if not user or not check_password_hash(
-        user.password_hash, password
-    ):
+    if not user or not check_password_hash(user.password_hash, password):
         return json_error("Incorrect email or password.", 401)
 
     session.clear()
@@ -298,7 +338,6 @@ def login():
 
 @app.route("/api/auth/me", methods=["GET"])
 def auth_me():
-
     user = current_user()
 
     if not user:
@@ -316,7 +355,6 @@ def auth_me():
 
 @app.route("/api/auth/logout", methods=["POST"])
 def logout():
-
     session.clear()
 
     return jsonify({
@@ -332,7 +370,6 @@ def logout():
 @app.route("/api/memory", methods=["GET"])
 @login_required
 def get_memory():
-
     user = current_user()
 
     return jsonify({
@@ -344,7 +381,6 @@ def get_memory():
 @app.route("/api/memory", methods=["PUT"])
 @login_required
 def save_memory():
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -379,7 +415,6 @@ def save_memory():
 @app.route("/api/chats", methods=["GET"])
 @login_required
 def get_chats():
-
     user = current_user()
 
     records = (
@@ -390,24 +425,25 @@ def get_chats():
         .all()
     )
 
+    chats = [
+        {
+            "id": chat.id,
+            "title": chat.title,
+            "created_at": chat.created_at.isoformat(),
+            "updated_at": chat.updated_at.isoformat(),
+        }
+        for chat in records
+    ]
+
     return jsonify({
         "success": True,
-        "chats": [
-            {
-                "id": chat.id,
-                "title": chat.title,
-                "created_at": chat.created_at.isoformat(),
-                "updated_at": chat.updated_at.isoformat(),
-            }
-            for chat in records
-        ],
+        "chats": chats,
     })
 
 
 @app.route("/api/chats/<int:chat_id>", methods=["GET"])
 @login_required
 def get_chat(chat_id):
-
     user = current_user()
 
     chat = Chat.query.filter_by(
@@ -418,13 +454,14 @@ def get_chat(chat_id):
     if not chat:
         return json_error("Chat not found.", 404)
 
-    try:
-        messages = json.loads(chat.messages_json)
-    except (TypeError, ValueError):
-        messages = []
+    messages = get_chat_messages(chat)
 
+    # Include both formats for frontend compatibility.
     return jsonify({
         "success": True,
+        "id": chat.id,
+        "title": chat.title,
+        "messages": messages,
         "chat": {
             "id": chat.id,
             "title": chat.title,
@@ -436,7 +473,6 @@ def get_chat(chat_id):
 @app.route("/api/chats/<int:chat_id>", methods=["DELETE"])
 @login_required
 def delete_chat(chat_id):
-
     user = current_user()
 
     chat = Chat.query.filter_by(
@@ -467,7 +503,6 @@ def delete_chat(chat_id):
 @limiter.limit("15 per minute")
 @login_required
 def chat():
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -485,7 +520,6 @@ def chat():
     clean_messages = []
 
     for message in messages:
-
         if not isinstance(message, dict):
             return json_error("Invalid message format.")
 
@@ -515,7 +549,6 @@ def chat():
     chat_record = None
 
     if chat_id is not None:
-
         try:
             chat_id = int(chat_id)
         except (ValueError, TypeError):
@@ -530,7 +563,6 @@ def chat():
             return json_error("Chat not found.", 404)
 
     try:
-
         result = safe_ai_response(
             clean_messages,
             user_memory=user.memory_text,
@@ -544,7 +576,6 @@ def chat():
         }]
 
         if not chat_record:
-
             first_message = next(
                 (
                     message["content"]
@@ -566,14 +597,12 @@ def chat():
             db.session.add(chat_record)
 
         else:
-
             chat_record.messages_json = json.dumps(
                 saved_messages,
                 ensure_ascii=False,
             )
 
         chat_record.updated_at = datetime.now(timezone.utc)
-
         db.session.commit()
 
         return jsonify({
@@ -584,19 +613,13 @@ def chat():
         })
 
     except RuntimeError as error:
-
         db.session.rollback()
-
         app.logger.error("AI response error: %s", error)
-
         return json_error(str(error), 502)
 
     except Exception:
-
         db.session.rollback()
-
         app.logger.exception("Unexpected chat error")
-
         return json_error(
             "Something went wrong. Please try again.",
             500,
@@ -610,7 +633,6 @@ def chat():
 @app.route("/api/images/search", methods=["GET"])
 @limiter.limit("20 per minute")
 def image_search():
-
     query = (request.args.get("q") or "").strip()
 
     try:
@@ -625,7 +647,6 @@ def image_search():
         return json_error("Page limit reached.")
 
     try:
-
         response = requests.get(
             "https://api.openverse.org/v1/images/",
             params={
@@ -634,20 +655,16 @@ def image_search():
                 "page_size": 20,
                 "mature": "false",
             },
-            headers={
-                "User-Agent": "JARVIS-AI/1.0",
-            },
+            headers={"User-Agent": "JARVIS-AI/1.0"},
             timeout=20,
         )
 
         response.raise_for_status()
-
         payload = response.json()
 
         results = []
 
         for item in payload.get("results", []):
-
             image_url = item.get("url")
             thumbnail = item.get("thumbnail") or image_url
 
@@ -677,16 +694,13 @@ def image_search():
         })
 
     except requests.RequestException:
-
         app.logger.exception("Openverse request failed")
-
         return json_error(
             "Image search is temporarily unavailable.",
             502,
         )
 
     except ValueError:
-
         return json_error(
             "Image search returned an invalid response.",
             502,
@@ -700,38 +714,33 @@ def image_search():
 @app.route("/api/search", methods=["GET"])
 @limiter.limit("20 per minute")
 def web_search():
-
     query = (request.args.get("q") or "").strip()
 
     if not query or len(query) > 250:
         return json_error("Enter a valid search query.")
 
     try:
-
         from bs4 import BeautifulSoup
 
         response = requests.get(
             "https://html.duckduckgo.com/html/",
             params={"q": query},
             headers={
-                "User-Agent": "Mozilla/5.0 (compatible; JARVISAI/1.0)",
+                "User-Agent": "Mozilla/5.0 (compatible; JARVISAI/1.0)"
             },
             timeout=20,
         )
 
         response.raise_for_status()
-
         soup = BeautifulSoup(response.text, "html.parser")
 
         results = []
 
         for item in soup.select(".result")[:10]:
-
             link = item.select_one(".result__a")
             snippet = item.select_one(".result__snippet")
 
             if link and link.get("href"):
-
                 results.append({
                     "title": link.get_text(" ", strip=True),
                     "url": link.get("href"),
@@ -747,9 +756,7 @@ def web_search():
         })
 
     except Exception:
-
         app.logger.exception("Web search failed")
-
         return json_error(
             "Web search is temporarily unavailable.",
             502,
@@ -764,12 +771,10 @@ def web_search():
 @limiter.limit("8 per hour")
 @login_required
 def analyze_file():
-
     uploads = request.files.getlist("files")
 
     if not uploads:
         single = request.files.get("file")
-
         if single:
             uploads = [single]
 
@@ -796,9 +801,7 @@ def analyze_file():
     filenames = []
 
     try:
-
         for uploaded in uploads:
-
             original_name = uploaded.filename
             safe_name = secure_filename(original_name)
 
@@ -818,14 +821,12 @@ def analyze_file():
                 )
 
             if extension == ".txt":
-
                 extracted = raw.decode(
                     "utf-8",
                     errors="replace",
                 )
 
             elif extension == ".pdf":
-
                 from pypdf import PdfReader
 
                 reader = PdfReader(io.BytesIO(raw))
@@ -836,7 +837,6 @@ def analyze_file():
                 )
 
             else:
-
                 from docx import Document
 
                 document = Document(io.BytesIO(raw))
@@ -847,7 +847,6 @@ def analyze_file():
                 )
 
             if not extracted.strip():
-
                 return json_error(
                     f"No readable text found in {original_name}. "
                     "Scanned PDFs require OCR, which is not enabled."
@@ -882,15 +881,11 @@ def analyze_file():
         })
 
     except RuntimeError as error:
-
         app.logger.error("Document AI error: %s", error)
-
         return json_error(str(error), 502)
 
     except Exception:
-
         app.logger.exception("Document analysis failed")
-
         return json_error(
             "Could not read or analyze these documents.",
             500,
@@ -903,11 +898,10 @@ def analyze_file():
 
 @app.route("/api/health", methods=["GET"])
 def health():
-
     return jsonify({
         "status": "online",
         "application": "JARVIS AI",
-        "version": "2.0",
+        "version": "2.1",
     })
 
 
@@ -917,7 +911,6 @@ def health():
 
 @app.errorhandler(404)
 def not_found(error):
-
     if request.path.startswith("/api/"):
         return json_error("API endpoint not found.", 404)
 
@@ -926,7 +919,6 @@ def not_found(error):
 
 @app.errorhandler(413)
 def file_too_large(error):
-
     return json_error(
         "Uploaded data exceeds the maximum allowed size.",
         413,
@@ -935,7 +927,6 @@ def file_too_large(error):
 
 @app.errorhandler(429)
 def too_many_requests(error):
-
     return json_error(
         "Too many requests. Please try again later.",
         429,
@@ -944,9 +935,7 @@ def too_many_requests(error):
 
 @app.errorhandler(500)
 def internal_error(error):
-
     db.session.rollback()
-
     app.logger.exception("Internal server error")
 
     if request.path.startswith("/api/"):
@@ -960,7 +949,6 @@ def internal_error(error):
 # =========================================================
 
 if __name__ == "__main__":
-
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 5000)),
