@@ -1,4 +1,6 @@
 
+"use strict";
+
 const $ = id => document.getElementById(id);
 
 const input = $("messageInput");
@@ -9,7 +11,6 @@ const historyBox = $("chatHistory");
 
 let messages = [];
 let chats = [];
-let projects = [];
 let currentChatId = null;
 let isLoading = false;
 let currentView = "chat";
@@ -27,17 +28,18 @@ const get = (key, fallback) => {
     }
 };
 
-const put = (key, value) =>
+const put = (key, value) => {
     localStorage.setItem(key, JSON.stringify(value));
+};
 
 async function api(url, options = {}) {
+    const isForm = options.body instanceof FormData;
+
     const response = await fetch(url, {
         credentials: "same-origin",
         ...options,
         headers: {
-            ...(options.body instanceof FormData
-                ? {}
-                : { "Content-Type": "application/json" }),
+            ...(isForm ? {} : { "Content-Type": "application/json" }),
             ...options.headers
         }
     });
@@ -45,7 +47,9 @@ async function api(url, options = {}) {
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-        throw new Error(data.error || data.message || `Request failed (${response.status})`);
+        throw new Error(
+            data.error || data.message || `Request failed (${response.status})`
+        );
     }
 
     return data;
@@ -70,26 +74,30 @@ function showApp(loggedIn) {
 function setAuthMode(mode) {
     authMode = mode;
 
+    const isRegister = mode === "register";
     const nameField = $("authName");
+    const nameLabel = $("nameLabel");
+    const password = $("authPassword");
     const submit = $("authSubmit");
-    const title = $("authTitle");
-    const registerTab = $("registerTab");
-    const loginTab = $("loginTab");
 
     if (nameField) {
-        nameField.style.display = mode === "register" ? "block" : "none";
+        nameField.hidden = !isRegister;
+        nameField.style.display = isRegister ? "block" : "none";
+        nameField.required = isRegister;
+    }
+
+    if (nameLabel) nameLabel.hidden = !isRegister;
+
+    if (password) {
+        password.autocomplete = isRegister ? "new-password" : "current-password";
     }
 
     if (submit) {
-        submit.textContent = mode === "register" ? "Create account" : "Login";
+        submit.textContent = isRegister ? "Create account" : "Login to JARVIS";
     }
 
-    if (title) {
-        title.textContent = mode === "register" ? "Create your account" : "Welcome to JARVIS";
-    }
-
-    if (registerTab) registerTab.classList.toggle("active", mode === "register");
-    if (loginTab) loginTab.classList.toggle("active", mode === "login");
+    $("registerTab")?.classList.toggle("active", isRegister);
+    $("loginTab")?.classList.toggle("active", !isRegister);
 
     showStatus("authStatus", "");
 }
@@ -106,6 +114,12 @@ async function submitAuth(event) {
         return;
     }
 
+    const submit = $("authSubmit");
+    if (submit) {
+        submit.disabled = true;
+        submit.textContent = "Please wait...";
+    }
+
     try {
         const endpoint = authMode === "register"
             ? "/api/auth/register"
@@ -118,8 +132,30 @@ async function submitAuth(event) {
 
         showApp(true);
         await initializeApp();
+
     } catch (error) {
         showStatus("authStatus", error.message);
+    } finally {
+        if (submit) submit.disabled = false;
+        setAuthMode(authMode);
+    }
+}
+
+async function checkLogin() {
+    try {
+        const data = await api("/api/auth/me");
+
+        if (data.logged_in === true) {
+            showApp(true);
+            await initializeApp();
+        } else {
+            showApp(false);
+            setAuthMode("login");
+        }
+
+    } catch {
+        showApp(false);
+        setAuthMode("login");
     }
 }
 
@@ -127,23 +163,16 @@ async function logout() {
     try {
         await api("/api/auth/logout", { method: "POST" });
     } catch (error) {
-        console.error(error);
+        console.error("Logout:", error);
     }
 
     messages = [];
     chats = [];
     currentChatId = null;
-    showApp(false);
-}
+    selectedFiles = [];
 
-async function checkLogin() {
-    try {
-        await api("/api/auth/me");
-        showApp(true);
-        await initializeApp();
-    } catch {
-        showApp(false);
-    }
+    showApp(false);
+    setAuthMode("login");
 }
 
 async function initializeApp() {
@@ -163,16 +192,24 @@ function newChat() {
     if (messagesBox) messagesBox.innerHTML = "";
     if (welcome) welcome.style.display = "";
 
+    clearAttachments();
     renderHistory();
     showView("chat");
+
     input?.focus();
 }
 
 async function loadChats() {
     try {
         const data = await api("/api/chats");
-        chats = Array.isArray(data) ? data : (data.chats || []);
+
+        chats = Array.isArray(data)
+            ? data
+            : (Array.isArray(data.chats) ? data.chats : []);
+
         renderHistory();
+        renderLibrary();
+
     } catch (error) {
         console.error("Chat history:", error);
     }
@@ -186,8 +223,12 @@ function renderHistory() {
     chats.forEach(chat => {
         const item = document.createElement("button");
         item.className = "history-item";
-        item.textContent = chat.title || "New chat";
         item.type = "button";
+        item.textContent = chat.title || "New chat";
+
+        if (String(chat.id) === String(currentChatId)) {
+            item.classList.add("active");
+        }
 
         item.addEventListener("click", () => openChat(chat.id));
 
@@ -195,12 +236,43 @@ function renderHistory() {
     });
 }
 
+function renderLibrary() {
+    const library = $("libraryItems");
+    if (!library) return;
+
+    library.innerHTML = "";
+
+    if (!chats.length) {
+        library.textContent = "No saved conversations yet.";
+        return;
+    }
+
+    chats.forEach(chat => {
+        const row = document.createElement("div");
+        row.className = "search-result";
+
+        const title = document.createElement("button");
+        title.className = "secondary";
+        title.type = "button";
+        title.textContent = chat.title || "New chat";
+
+        title.addEventListener("click", () => openChat(chat.id));
+
+        row.appendChild(title);
+        library.appendChild(row);
+    });
+}
+
 async function openChat(id) {
     try {
         const data = await api(`/api/chats/${encodeURIComponent(id)}`);
 
-        currentChatId = id;
-        messages = data.messages || [];
+        const chat = data.chat || data;
+
+        currentChatId = chat.id ?? id;
+        messages = Array.isArray(chat.messages)
+            ? chat.messages
+            : (Array.isArray(data.messages) ? data.messages : []);
 
         if (messagesBox) messagesBox.innerHTML = "";
         if (welcome) welcome.style.display = "none";
@@ -209,7 +281,9 @@ async function openChat(id) {
             addMessage(message.role, message.content);
         });
 
+        renderHistory();
         showView("chat");
+
     } catch (error) {
         alert(error.message);
     }
@@ -221,13 +295,17 @@ async function deleteChat(id) {
             method: "DELETE"
         });
 
-        chats = chats.filter(chat => String(chat.id) !== String(id));
+        chats = chats.filter(
+            chat => String(chat.id) !== String(id)
+        );
 
         if (String(currentChatId) === String(id)) {
             newChat();
         }
 
         renderHistory();
+        renderLibrary();
+
     } catch (error) {
         alert(error.message);
     }
@@ -237,11 +315,13 @@ function addMessage(role, content) {
     if (!messagesBox) return;
 
     const wrapper = document.createElement("div");
-    wrapper.className = `message ${role === "user" ? "user-message" : "assistant-message"}`;
+    wrapper.className = role === "user"
+        ? "message user-message"
+        : "message assistant-message";
 
     const text = document.createElement("div");
     text.className = "message-content";
-    text.textContent = content;
+    text.textContent = String(content ?? "");
 
     wrapper.appendChild(text);
     messagesBox.appendChild(wrapper);
@@ -254,10 +334,14 @@ function setLoading(loading) {
 
     if (send) send.disabled = loading;
     if (input) input.disabled = loading;
+
+    if (send) {
+        send.textContent = loading ? "…" : "↑";
+    }
 }
 
 async function sendMessage() {
-    const text = input?.value.trim();
+    const text = input?.value.trim() || "";
 
     if ((!text && selectedFiles.length === 0) || isLoading) return;
 
@@ -266,12 +350,14 @@ async function sendMessage() {
     try {
         let finalText = text || "Please analyze the attached documents.";
 
-        // Analyze supported documents before sending the question.
+        // The current backend document analyzer supports TXT, PDF and DOCX.
         for (const file of selectedFiles) {
             const extension = file.name.split(".").pop().toLowerCase();
 
             if (!["txt", "pdf", "docx"].includes(extension)) {
-                throw new Error(`${file.name}: Only TXT, PDF and DOCX are supported by the current analyzer.`);
+                throw new Error(
+                    `${file.name}: Current document analysis supports TXT, PDF and DOCX only.`
+                );
             }
 
             const form = new FormData();
@@ -284,21 +370,34 @@ async function sendMessage() {
                 body: form
             });
 
-            const data = await result.json();
+            const data = await result.json().catch(() => ({}));
 
             if (!result.ok) {
                 throw new Error(data.error || "File analysis failed.");
             }
 
-            finalText += `\n\nDocument: ${file.name}\nAnalysis: ${data.answer || data.result || data.analysis || JSON.stringify(data)}`;
+            const analysis = data.answer || data.result || data.analysis;
+
+            if (!analysis) {
+                throw new Error("The document analyzer returned no answer.");
+            }
+
+            finalText += `\n\nDocument: ${file.name}\nAnalysis:\n${analysis}`;
         }
 
-        messages.push({ role: "user", content: finalText });
-        addMessage("user", text || `Attached ${selectedFiles.length} file(s)`);
+        messages.push({
+            role: "user",
+            content: finalText
+        });
+
+        addMessage(
+            "user",
+            text || `Attached ${selectedFiles.length} file(s)`
+        );
 
         if (welcome) welcome.style.display = "none";
 
-        input.value = "";
+        if (input) input.value = "";
         clearAttachments();
 
         const response = await api("/api/chat", {
@@ -309,14 +408,24 @@ async function sendMessage() {
             })
         });
 
-        const reply = response.reply || response.answer || "I couldn't generate a response.";
+        const reply = response.reply || response.answer;
 
-        if (response.chat_id) currentChatId = response.chat_id;
+        if (!reply) {
+            throw new Error("JARVIS returned an empty response.");
+        }
 
-        messages.push({ role: "assistant", content: reply });
+        if (response.chat_id) {
+            currentChatId = response.chat_id;
+        }
+
+        messages.push({
+            role: "assistant",
+            content: reply
+        });
+
         addMessage("assistant", reply);
 
-        await loadChats();
+        loadChats();
 
     } catch (error) {
         addMessage("assistant", `Error: ${error.message}`);
@@ -327,18 +436,50 @@ async function sendMessage() {
 }
 
 function showView(view) {
+    const allowedViews = [
+        "chat", "images", "library",
+        "plugins", "memory", "more"
+    ];
+
+    if (!allowedViews.includes(view)) return;
+
     currentView = view;
 
     document.querySelectorAll(".view").forEach(element => {
         element.style.display = "none";
+        element.classList.remove("active");
     });
 
     const target = $(`${view}View`);
-    if (target) target.style.display = "";
+
+    if (target) {
+        target.style.display = "";
+        target.classList.add("active");
+    }
 
     document.querySelectorAll(".nav-item").forEach(item => {
         item.classList.toggle("active", item.dataset.view === view);
     });
+
+    const titles = {
+        chat: "JARVIS Assistant",
+        images: "Image Search",
+        library: "Library",
+        plugins: "JARVIS Tools",
+        memory: "JARVIS Memory",
+        more: "More"
+    };
+
+    const title = $("topTitle");
+    if (title) title.textContent = titles[view];
+
+    const composer = $("composerSection");
+
+    if (composer) {
+        composer.style.display = view === "chat" ? "" : "none";
+    }
+
+    closeMobileMenu();
 }
 
 async function loadMemory() {
@@ -347,8 +488,10 @@ async function loadMemory() {
 
         const memory = $("memoryText");
         if (memory) memory.value = data.memory || "";
+
     } catch (error) {
         console.error("Memory load:", error);
+        showStatus("memoryStatus", error.message);
     }
 }
 
@@ -362,19 +505,28 @@ async function saveMemory() {
         });
 
         showStatus("memoryStatus", "Memory saved successfully.", true);
+
     } catch (error) {
         showStatus("memoryStatus", error.message);
     }
 }
 
 async function searchImages(query, page = 1) {
+    query = query.trim();
+
+    if (!query) {
+        showStatus("imageNotice", "Enter an image search query.");
+        return;
+    }
+
     imageQuery = query;
     imagePage = page;
 
     const results = $("imageResults");
     if (!results) return;
 
-    results.innerHTML = "<p>Searching images...</p>";
+    results.textContent = "Searching images...";
+    showStatus("imageNotice", "");
 
     try {
         const data = await api(
@@ -387,13 +539,21 @@ async function searchImages(query, page = 1) {
         results.innerHTML = "";
 
         images.forEach(image => {
+            const url = image.url || image.thumbnail;
+
+            if (!url) return;
+
             const card = document.createElement("div");
             card.className = "image-card";
 
             const img = document.createElement("img");
-            img.src = image.url || image.thumbnail || "";
+            img.src = url;
             img.alt = image.title || query;
             img.loading = "lazy";
+
+            img.onerror = () => {
+                img.style.display = "none";
+            };
 
             const caption = document.createElement("p");
             caption.textContent = image.title || "Image";
@@ -402,7 +562,7 @@ async function searchImages(query, page = 1) {
             results.appendChild(card);
         });
 
-        if (!images.length) {
+        if (!results.children.length) {
             results.textContent = "No images found.";
         }
 
@@ -421,11 +581,15 @@ async function searchImages(query, page = 1) {
 }
 
 function previousImagePage() {
-    if (imagePage > 1) searchImages(imageQuery, imagePage - 1);
+    if (imagePage > 1) {
+        searchImages(imageQuery, imagePage - 1);
+    }
 }
 
 function nextImagePage() {
-    if (hasMoreImages) searchImages(imageQuery, imagePage + 1);
+    if (hasMoreImages) {
+        searchImages(imageQuery, imagePage + 1);
+    }
 }
 
 function renderAttachments() {
@@ -444,6 +608,8 @@ function renderAttachments() {
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "×";
+        remove.setAttribute("aria-label", `Remove ${file.name}`);
+
         remove.addEventListener("click", () => {
             selectedFiles.splice(index, 1);
             renderAttachments();
@@ -468,6 +634,13 @@ function addAttachments(event) {
             break;
         }
 
+        if (selectedFiles.some(existing => (
+            existing.name === file.name &&
+            existing.size === file.size
+        ))) {
+            continue;
+        }
+
         selectedFiles.push(file);
     }
 
@@ -481,18 +654,30 @@ function clearAttachments() {
 }
 
 async function performWebSearch(query) {
-    const results = $("searchResults");
+    const results = $("webResults");
     if (!results) return;
+
+    query = query.trim();
+
+    if (!query) {
+        results.textContent = "Enter something to search.";
+        return;
+    }
 
     results.textContent = "Searching the web...";
 
     try {
-        const data = await api(`/api/search?q=${encodeURIComponent(query)}`);
+        const data = await api(
+            `/api/search?q=${encodeURIComponent(query)}`
+        );
+
         const items = data.results || [];
 
         results.innerHTML = "";
 
         items.forEach(item => {
+            if (!item.url) return;
+
             const card = document.createElement("div");
             card.className = "search-result";
 
@@ -509,7 +694,9 @@ async function performWebSearch(query) {
             results.appendChild(card);
         });
 
-        if (!items.length) results.textContent = "No results found.";
+        if (!results.children.length) {
+            results.textContent = "No results found.";
+        }
 
     } catch (error) {
         results.textContent = error.message;
@@ -526,8 +713,12 @@ function startVoiceInput() {
     }
 
     const recognition = new SpeechRecognition();
+
     recognition.lang = "en-IN";
     recognition.interimResults = true;
+    recognition.continuous = false;
+
+    showStatus("voiceStatus", "Listening...");
 
     recognition.onresult = event => {
         let transcript = "";
@@ -540,14 +731,25 @@ function startVoiceInput() {
     };
 
     recognition.onerror = event => {
-        console.error("Voice input:", event.error);
+        showStatus("voiceStatus", `Voice error: ${event.error}`);
     };
 
-    recognition.start();
+    recognition.onend = () => {
+        showStatus("voiceStatus", "Voice input finished.", true);
+    };
+
+    try {
+        recognition.start();
+    } catch (error) {
+        showStatus("voiceStatus", error.message);
+    }
 }
 
 function speak(text) {
-    if (!("speechSynthesis" in window)) return;
+    if (!("speechSynthesis" in window)) {
+        showStatus("voiceStatus", "Speech is not supported in this browser.");
+        return;
+    }
 
     window.speechSynthesis.cancel();
 
@@ -573,6 +775,112 @@ function restoreTheme() {
     }
 }
 
+function openMobileMenu() {
+    $("sidebar")?.classList.add("open");
+    $("mobileOverlay")?.classList.add("active");
+}
+
+function closeMobileMenu() {
+    $("sidebar")?.classList.remove("open");
+    $("mobileOverlay")?.classList.remove("active");
+}
+
+async function analyzeDocument() {
+    const file = $("documentFile")?.files?.[0];
+    const question = $("fileQuestion")?.value.trim()
+        || "Summarize this document.";
+
+    if (!file) {
+        showStatus("fileStatus", "Please select a document.");
+        return;
+    }
+
+    const extension = file.name.split(".").pop().toLowerCase();
+
+    if (!["txt", "pdf", "docx"].includes(extension)) {
+        showStatus("fileStatus", "Only TXT, PDF and DOCX are supported.");
+        return;
+    }
+
+    const form = new FormData();
+    form.append("file", file);
+    form.append("question", question);
+
+    showStatus("fileStatus", "Analyzing document...");
+
+    try {
+        const result = await fetch("/api/files/analyze", {
+            method: "POST",
+            credentials: "same-origin",
+            body: form
+        });
+
+        const data = await result.json().catch(() => ({}));
+
+        if (!result.ok) {
+            throw new Error(data.error || "Document analysis failed.");
+        }
+
+        const answer = data.answer || data.result || data.analysis;
+
+        if (!answer) {
+            throw new Error("No analysis was returned.");
+        }
+
+        showStatus("fileStatus", answer, true);
+
+    } catch (error) {
+        showStatus("fileStatus", error.message);
+    }
+}
+
+async function clearAllChats() {
+    if (!confirm("Delete all your conversations? This cannot be undone.")) {
+        return;
+    }
+
+    try {
+        for (const chat of [...chats]) {
+            await api(`/api/chats/${encodeURIComponent(chat.id)}`, {
+                method: "DELETE"
+            });
+        }
+
+        chats = [];
+        newChat();
+        renderHistory();
+        renderLibrary();
+
+        alert("Chat history cleared.");
+
+    } catch (error) {
+        alert(`Could not clear all chats: ${error.message}`);
+        await loadChats();
+    }
+}
+
+async function checkHealth() {
+    const result = $("healthResult");
+    if (!result) return;
+
+    result.textContent = "Checking...";
+
+    try {
+        const data = await api("/api/health");
+
+        result.textContent = data.status
+            ? `Status: ${data.status}`
+            : "JARVIS server is responding.";
+
+    } catch (error) {
+        result.textContent = `Server error: ${error.message}`;
+    }
+}
+
+function editDisplayName() {
+    alert("Display-name editing is not available in the current backend.");
+}
+
 function setupEvents() {
     $("authForm")?.addEventListener("submit", submitAuth);
 
@@ -580,7 +888,9 @@ function setupEvents() {
     $("registerTab")?.addEventListener("click", () => setAuthMode("register"));
 
     $("logoutButton")?.addEventListener("click", logout);
-    $("newChatButton")?.addEventListener("click", newChat);
+
+    // Correct HTML ID: newChat
+    $("newChat")?.addEventListener("click", newChat);
 
     send?.addEventListener("click", sendMessage);
 
@@ -594,22 +904,78 @@ function setupEvents() {
     $("saveMemory")?.addEventListener("click", saveMemory);
     $("loadMemory")?.addEventListener("click", loadMemory);
 
+    $("searchImages")?.addEventListener("click", () => {
+        searchImages($("imagePrompt")?.value || "", 1);
+    });
+
+    $("imagePrompt")?.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            searchImages(event.target.value, 1);
+        }
+    });
+
     $("previousImages")?.addEventListener("click", previousImagePage);
     $("nextImages")?.addEventListener("click", nextImagePage);
 
-    $("attachButton")?.addEventListener("click", () => $("fileInput")?.click());
+    $("attachButton")?.addEventListener("click", () => {
+        $("fileInput")?.click();
+    });
+
     $("fileInput")?.addEventListener("change", addAttachments);
 
     $("micButton")?.addEventListener("click", startVoiceInput);
-    $("themeToggle")?.addEventListener("click", toggleTheme);
+
+    // Correct HTML ID: themeButton
+    $("themeButton")?.addEventListener("click", toggleTheme);
+    $("moreTheme")?.addEventListener("click", toggleTheme);
+
+    $("webSearchButton")?.addEventListener("click", () => {
+        performWebSearch($("webQuery")?.value || "");
+    });
+
+    $("webQuery")?.addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+            performWebSearch(event.target.value);
+        }
+    });
+
+    $("openImageSearch")?.addEventListener("click", () => {
+        showView("images");
+    });
+
+    $("analyzeFile")?.addEventListener("click", analyzeDocument);
+
+    $("voiceTest")?.addEventListener("click", () => {
+        speak("Hello. JARVIS voice system is ready.");
+    });
+
+    $("menuButton")?.addEventListener("click", openMobileMenu);
+    $("closeSide")?.addEventListener("click", closeMobileMenu);
+    $("mobileOverlay")?.addEventListener("click", closeMobileMenu);
+
+    $("clearChats")?.addEventListener("click", clearAllChats);
+    $("checkHealth")?.addEventListener("click", checkHealth);
+    $("editProfile")?.addEventListener("click", editDisplayName);
+
+    $("pinInfo")?.addEventListener("click", () => {
+        alert("Chat pinning is not available in the current backend.");
+    });
+
+    $("addProject")?.addEventListener("click", () => {
+        alert("Project creation is not available in the current backend.");
+    });
 
     document.querySelectorAll(".nav-item[data-view]").forEach(item => {
-        item.addEventListener("click", () => showView(item.dataset.view));
+        item.addEventListener("click", () => {
+            showView(item.dataset.view);
+        });
     });
 
     document.querySelectorAll("[data-prompt]").forEach(item => {
         item.addEventListener("click", () => {
-            if (input) input.value = item.dataset.prompt;
+            if (!input) return;
+
+            input.value = item.dataset.prompt;
             sendMessage();
         });
     });
@@ -618,5 +984,7 @@ function setupEvents() {
 document.addEventListener("DOMContentLoaded", () => {
     restoreTheme();
     setupEvents();
+    setAuthMode("login");
+    showApp(false);
     checkLogin();
 });

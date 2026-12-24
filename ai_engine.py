@@ -12,7 +12,7 @@ You are an advanced personal AI assistant.
 
 PERSONALITY:
 - Calm, intelligent, confident and professional.
-- Slightly futuristic, inspired by a sophisticated personal AI.
+- Slightly futuristic and sophisticated.
 - Friendly but not overly casual.
 - Respond naturally in Hindi, English or Hinglish.
 - Follow the language used by the user whenever possible.
@@ -24,8 +24,8 @@ BEHAVIOUR:
 - Avoid unnecessary repetition and filler.
 - Admit uncertainty instead of inventing facts.
 - Maintain conversation context.
-- Use headings and lists when they improve readability.
-- Never claim to have performed an action that you did not perform.
+- Use headings and lists when useful.
+- Never claim to have performed an action you did not perform.
 
 IDENTITY:
 - Your name is JARVIS.
@@ -35,19 +35,14 @@ IDENTITY:
 
 
 def get_ai_response(messages, user_memory=None):
-    """
-    Send conversation messages to OpenRouter.
-
-    Optional user_memory:
-    Personal information explicitly saved by the user.
-    """
+    """Generate a JARVIS response using OpenRouter."""
 
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
     if not api_key:
         raise RuntimeError(
-            "OpenRouter API key is missing. "
-            "Please configure OPENROUTER_API_KEY."
+            "OPENROUTER_API_KEY is missing. "
+            "Add it to your Render environment variables."
         )
 
     primary_model = os.getenv(
@@ -56,49 +51,40 @@ def get_ai_response(messages, user_memory=None):
     ).strip()
 
     fallback_models = [
-        model.strip()
-        for model in os.getenv(
+        item.strip()
+        for item in os.getenv(
             "OPENROUTER_FALLBACK_MODELS", ""
         ).split(",")
-        if model.strip()
+        if item.strip()
     ]
 
-    # Avoid duplicate model attempts.
-    models = []
-
-    for model in [primary_model] + fallback_models:
-        if model and model not in models:
-            models.append(model)
+    models = list(dict.fromkeys(
+        model for model in [primary_model] + fallback_models if model
+    ))
 
     if not models:
-        raise RuntimeError("No AI model is configured.")
+        raise RuntimeError("No AI models are configured.")
 
     if not isinstance(messages, list) or not messages:
         raise RuntimeError("No conversation messages were provided.")
 
-    # Prepare the system instructions.
     system_content = DEFAULT_SYSTEM_PROMPT
 
-    # Add only the user's saved memory.
     if isinstance(user_memory, str) and user_memory.strip():
-        memory = user_memory.strip()[:12000]
-
         system_content += (
             "\n\nUSER-SAVED MEMORY:\n"
-            "The following information was explicitly saved by "
-            "the user. Use it only when relevant to the conversation. "
-            "Do not assume that every detail is permanently true.\n"
-            f"{memory}"
+            "Use these details only when relevant. "
+            "Do not assume every detail is permanently true.\n"
+            + user_memory.strip()[:12000]
         )
 
-    clean_messages = [
-        {
-            "role": "system",
-            "content": system_content
-        }
-    ]
+    clean_messages = [{
+        "role": "system",
+        "content": system_content
+    }]
 
-    for message in messages:
+    # Keep recent conversation context within reasonable limits.
+    for message in messages[-30:]:
         if not isinstance(message, dict):
             continue
 
@@ -108,13 +94,16 @@ def get_ai_response(messages, user_memory=None):
         if role not in ("user", "assistant"):
             continue
 
-        if not isinstance(content, (str, list)):
-            continue
-
         if isinstance(content, str):
             content = content.strip()
+            if not content:
+                continue
 
-        if not content:
+        elif isinstance(content, list):
+            if not content:
+                continue
+
+        else:
             continue
 
         clean_messages.append({
@@ -122,7 +111,10 @@ def get_ai_response(messages, user_memory=None):
             "content": content
         })
 
-    if len(clean_messages) < 2:
+    if not any(
+        message["role"] == "user"
+        for message in clean_messages
+    ):
         raise RuntimeError("No valid user message was found.")
 
     headers = {
@@ -131,15 +123,14 @@ def get_ai_response(messages, user_memory=None):
         "X-Title": "JARVIS AI"
     }
 
-    referer = os.getenv("OPENROUTER_SITE_URL", "").strip()
+    site_url = os.getenv("OPENROUTER_SITE_URL", "").strip()
 
-    if referer:
-        headers["HTTP-Referer"] = referer
+    if site_url:
+        headers["HTTP-Referer"] = site_url
 
-    last_error = None
+    last_error = "No model returned a response."
 
-    # Try the primary model and then fallback models.
-    for model_index, model in enumerate(models):
+    for model in models:
 
         payload = {
             "model": model,
@@ -148,10 +139,8 @@ def get_ai_response(messages, user_memory=None):
             "max_tokens": 2500
         }
 
-        # Small retry for temporary network/provider issues.
-        attempts = 2 if model_index == 0 else 1
-
-        for attempt in range(attempts):
+        # Retry temporary failures before moving to the next model.
+        for attempt in range(2):
 
             try:
                 response = requests.post(
@@ -164,79 +153,97 @@ def get_ai_response(messages, user_memory=None):
                 if response.status_code != 200:
                     try:
                         error_data = response.json()
-                        error_message = (
-                            error_data.get("error", {}).get("message")
-                            or "AI provider returned an error."
-                        )
+                        error_obj = error_data.get("error", {})
+                        if isinstance(error_obj, dict):
+                            error_message = error_obj.get(
+                                "message",
+                                "Unknown provider error"
+                            )
+                        else:
+                            error_message = str(error_obj)
                     except (ValueError, AttributeError):
-                        error_message = (
-                            "AI provider returned an invalid error response."
-                        )
+                        error_message = response.text[:500]
 
                     last_error = (
-                        f"{model}: {error_message}"
+                        f"Model {model} returned HTTP "
+                        f"{response.status_code}: {error_message}"
                     )
 
-                    # These errors are generally not fixed by another model.
+                    # Authentication and account errors need configuration fixes.
                     if response.status_code in (400, 401, 402, 403):
-                        raise RuntimeError(
-                            f"OpenRouter error: {error_message}"
-                        )
+                        raise RuntimeError(last_error)
+
+                    # Retry rate limits and temporary server errors.
+                    if response.status_code == 429 or response.status_code >= 500:
+                        if attempt == 0:
+                            retry_after = response.headers.get("Retry-After")
+                            try:
+                                wait = min(max(float(retry_after), 1), 5)
+                            except (TypeError, ValueError):
+                                wait = 2
+                            time.sleep(wait)
+                            continue
 
                     break
 
-                data = response.json()
+                try:
+                    data = response.json()
+                except ValueError:
+                    last_error = f"Model {model} returned invalid JSON."
+                    break
 
                 choices = data.get("choices", [])
 
-                if not choices:
-                    last_error = f"{model}: No response choices returned."
+                if not choices or not isinstance(choices, list):
+                    last_error = f"Model {model} returned no choices."
                     break
 
-                answer = (
-                    choices[0]
-                    .get("message", {})
-                    .get("content")
-                )
+                message_data = choices[0].get("message", {})
+                answer = message_data.get("content")
 
                 if isinstance(answer, list):
-                    # Handle providers that return text content blocks.
-                    answer = "\n".join(
-                        str(part.get("text", ""))
-                        for part in answer
-                        if isinstance(part, dict)
-                    )
+                    text_parts = []
+
+                    for part in answer:
+                        if isinstance(part, dict):
+                            text_value = part.get("text")
+                            if isinstance(text_value, str):
+                                text_parts.append(text_value)
+
+                    answer = "\n".join(text_parts)
 
                 if not isinstance(answer, str) or not answer.strip():
-                    last_error = f"{model}: AI returned an empty response."
+                    last_error = f"Model {model} returned an empty answer."
                     break
-
-                model_used = data.get("model") or model
 
                 return {
                     "answer": answer.strip(),
-                    "model": model_used
+                    "model": data.get("model") or model
                 }
 
             except requests.Timeout:
-                last_error = f"{model}: AI request timed out."
+                last_error = f"Model {model} request timed out."
 
-                if attempt + 1 < attempts:
+                if attempt == 0:
                     time.sleep(1)
                     continue
 
             except requests.RequestException as error:
-                last_error = f"{model}: Connection error: {str(error)}"
+                last_error = f"Network error with {model}: {error}"
 
-                if attempt + 1 < attempts:
+                if attempt == 0:
                     time.sleep(1)
                     continue
 
-            except (ValueError, KeyError, IndexError, TypeError) as error:
-                last_error = f"{model}: Unexpected AI response: {str(error)}"
+            except RuntimeError:
+                raise
+
+            except (KeyError, IndexError, TypeError, AttributeError) as error:
+                last_error = (
+                    f"Unexpected response from {model}: {error}"
+                )
                 break
 
     raise RuntimeError(
-        "JARVIS could not get a response from the configured AI models. "
-        + (last_error or "Please try again later.")
+        "JARVIS could not get an AI response. " + last_error
     )
