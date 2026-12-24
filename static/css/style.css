@@ -269,6 +269,31 @@ input, textarea {
     color: #61718a;
 }
 
+
+/* Account menu */
+.account-area { position: relative; margin-top: auto; }
+.account-area .profile { width: 100%; text-align: left; border: 0; background: transparent; color: inherit; }
+.account-area .profile:hover { background: #19263a; border-radius: 10px; }
+.profile-identity { min-width: 0; flex: 1; }
+.profile-identity strong, .profile-identity small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-menu { position: absolute; left: 0; bottom: calc(100% + 9px); width: 100%; min-width: 225px; padding: 8px; z-index: 30; background: #202733; border: 1px solid #394454; border-radius: 13px; box-shadow: 0 14px 38px #0008; }
+.account-menu[hidden] { display: none; }
+.account-menu-heading { padding: 10px 11px 12px; border-bottom: 1px solid #3a4554; margin-bottom: 6px; }
+.account-menu-heading strong, .account-menu-heading small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-menu-heading strong { font-size: 13px; }
+.account-menu-heading small { color: #a7b3c4; font-size: 11px; margin-top: 4px; }
+.account-menu-item { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 11px; border: 0; border-radius: 8px; background: transparent; color: #edf3ff; text-align: left; font-size: 12px; }
+.account-menu-item:hover { background: #344153; }
+.account-menu-item span { width: 17px; color: #bdc9d9; text-align: center; }
+.account-menu-item.danger { color: #ffaaaa; }
+.account-menu-divider { height: 1px; background: #3a4554; margin: 6px 2px; }
+body.light .account-menu { background: #fff; border-color: #d8e0ed; box-shadow: 0 14px 38px #1d2a3a22; }
+body.light .account-menu-item { color: #172338; }
+body.light .account-menu-item:hover { background: #edf2f9; }
+body.light .account-menu-heading { border-color: #d8e0ed; }
+body.light .account-menu-heading small { color: #63718a; }
+body.light .account-menu-divider { background: #d8e0ed; }
+
 /* Main workspace */
 
 .main {

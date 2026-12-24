@@ -1,3 +1,4 @@
+
 "use strict";
 
 const $ = id => document.getElementById(id);
@@ -18,6 +19,7 @@ let selectedFiles = [];
 let imageQuery = "";
 let imagePage = 1;
 let hasMoreImages = false;
+let currentUser = null;
 
 const get = (key, fallback) => {
     try {
@@ -124,11 +126,13 @@ async function submitAuth(event) {
             ? "/api/auth/register"
             : "/api/auth/login";
 
-        await api(endpoint, {
+        const authData = await api(endpoint, {
             method: "POST",
             body: JSON.stringify({ name, email, password })
         });
 
+        currentUser = authData.user || null;
+        updateAccountDetails();
         showApp(true);
         await initializeApp();
 
@@ -145,9 +149,12 @@ async function checkLogin() {
         const data = await api("/api/auth/me");
 
         if (data.logged_in === true) {
+            currentUser = data.user || null;
+            updateAccountDetails();
             showApp(true);
             await initializeApp();
         } else {
+            currentUser = null;
             showApp(false);
             setAuthMode("login");
         }
@@ -169,6 +176,9 @@ async function logout() {
     chats = [];
     currentChatId = null;
     selectedFiles = [];
+    currentUser = null;
+    updateAccountDetails();
+    closeAccountMenu();
 
     showApp(false);
     setAuthMode("login");
@@ -182,6 +192,13 @@ async function initializeApp() {
 
     renderHistory();
     showView("chat");
+
+    // Restore the most recently updated saved conversation after reload/login.
+    if (chats.length) {
+        await openChat(chats[0].id);
+    } else {
+        newChat();
+    }
 }
 
 function newChat() {
@@ -334,6 +351,7 @@ function addMessage(role, content) {
 
     wrapper.appendChild(text);
 
+    // Show a small indicator for multimodal messages without exposing data URLs.
     if (Array.isArray(content) && content.some(part =>
         part && (part.type === "image_url" || part.type === "input_image")
     )) {
@@ -346,6 +364,7 @@ function addMessage(role, content) {
     messagesBox.appendChild(wrapper);
     messagesBox.scrollTop = messagesBox.scrollHeight;
 }
+
 function fileToDataURL(file) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -424,6 +443,7 @@ async function sendMessage() {
                 continue;
             }
 
+            // Images must NOT be sent to /api/files/analyze.
             if (!file.type.startsWith("image/")) {
                 throw new Error(`${file.name}: this file is not a supported image.`);
             }
@@ -435,27 +455,24 @@ async function sendMessage() {
             const dataURL = await fileToDataURL(file);
             imageParts.push({
                 type: "image_url",
-                image_url: {
-                    url: dataURL
-                }
+                image_url: { url: dataURL }
             });
         }
 
-        const userContent = [
-            { type: "text", text: finalText },
-            ...imageParts
-        ];
+        const userContent = imageParts.length
+            ? [{ type: "text", text: finalText }, ...imageParts]
+            : finalText;
 
-        const userMessage = {
+        messages.push({
             role: "user",
-            content: imageParts.length ? userContent : finalText
-        };
+            content: userContent
+        });
 
-        messages.push(userMessage);
-        addMessage("user", userMessage.content);
+        addMessage("user", userContent);
 
         if (welcome) welcome.style.display = "none";
         if (input) input.value = "";
+        clearAttachments();
 
         const response = await api("/api/chat", {
             method: "POST",
@@ -465,31 +482,23 @@ async function sendMessage() {
             })
         });
 
-        const answer = response.reply || response.answer || response.message;
-
-        if (!answer) {
+        const reply = response.reply || response.answer;
+        if (!reply) {
             throw new Error("JARVIS returned an empty response.");
         }
 
+        if (response.chat_id) currentChatId = response.chat_id;
+
         messages.push({
             role: "assistant",
-            content: answer
+            content: reply
         });
 
-        addMessage("assistant", answer);
-
-        if (response.chat_id) {
-            currentChatId = response.chat_id;
-        }
-
-        await loadChats();
-        renderHistory();
-
-        clearAttachments();
+        addMessage("assistant", reply);
+        loadChats();
 
     } catch (error) {
         addMessage("assistant", `Error: ${error.message}`);
-        console.error("Send message error:", error);
     } finally {
         setLoading(false);
         input?.focus();
@@ -497,55 +506,72 @@ async function sendMessage() {
 }
 
 function showView(view) {
+    const allowedViews = [
+        "chat", "images", "library",
+        "plugins", "memory", "more"
+    ];
+
+    if (!allowedViews.includes(view)) return;
+
     currentView = view;
 
-    document.querySelectorAll(".view").forEach(section => {
-        section.classList.toggle("active", section.id === `${view}View`);
+    document.querySelectorAll(".view").forEach(element => {
+        element.style.display = "none";
+        element.classList.remove("active");
     });
 
-    document.querySelectorAll(".nav-item[data-view]").forEach(item => {
+    const target = $(`${view}View`);
+
+    if (target) {
+        target.style.display = "";
+        target.classList.add("active");
+    }
+
+    document.querySelectorAll(".nav-item").forEach(item => {
         item.classList.toggle("active", item.dataset.view === view);
     });
 
     const titles = {
-        chat: "JARVIS AI",
+        chat: "JARVIS Assistant",
         images: "Image Search",
         library: "Library",
-        plugins: "Plugins",
-        memory: "Memory",
+        plugins: "JARVIS Tools",
+        memory: "JARVIS Memory",
         more: "More"
     };
 
     const title = $("topTitle");
-    if (title) title.textContent = titles[view] || "JARVIS AI";
+    if (title) title.textContent = titles[view];
+
+    const composer = $("composerSection");
+
+    if (composer) {
+        composer.style.display = view === "chat" ? "" : "none";
+    }
 
     closeMobileMenu();
 }
 
 async function loadMemory() {
-    const memoryBox = $("memoryText");
-    if (!memoryBox) return;
-
     try {
         const data = await api("/api/memory");
 
-        memoryBox.value = data.memory || "";
+        const memory = $("memoryText");
+        if (memory) memory.value = data.memory || "";
 
     } catch (error) {
+        console.error("Memory load:", error);
         showStatus("memoryStatus", error.message);
     }
 }
 
 async function saveMemory() {
-    const memoryBox = $("memoryText");
-    if (!memoryBox) return;
+    const memory = $("memoryText")?.value || "";
 
     try {
         await api("/api/memory", {
             method: "PUT",
-            body: JSON.stringify({
-                memory: memoryBox.value
-            })
+            body: JSON.stringify({ memory })
         });
 
         showStatus("memoryStatus", "Memory saved successfully.", true);
@@ -554,6 +580,7 @@ async function saveMemory() {
         showStatus("memoryStatus", error.message);
     }
 }
+
 async function searchImages(query, page = 1) {
     query = query.trim();
 
@@ -745,6 +772,7 @@ async function performWebSearch(query) {
         results.textContent = error.message;
     }
 }
+
 function startVoiceInput() {
     const SpeechRecognition =
         window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -922,6 +950,88 @@ async function checkHealth() {
 function editDisplayName() {
     alert("Display-name editing is not available in the current backend.");
 }
+
+function updateAccountDetails() {
+    const name = currentUser?.name || "JARVIS User";
+    const email = currentUser?.email || "Personal workspace";
+    const initial = name.trim().charAt(0).toUpperCase() || "J";
+
+    ["profileName", "menuProfileName"].forEach(id => {
+        const element = $(id);
+        if (element) element.textContent = name;
+    });
+    ["profileEmail", "menuProfileEmail"].forEach(id => {
+        const element = $(id);
+        if (element) element.textContent = email;
+    });
+    const avatar = $("profileAvatar");
+    if (avatar) avatar.textContent = initial;
+    const summary = $("profileSummary");
+    if (summary) summary.textContent = `${name} · ${email}`;
+}
+
+function toggleAccountMenu() {
+    const menu = $("accountMenu");
+    const button = $("profileButton");
+    if (!menu || !button) return;
+    const opening = menu.hidden;
+    menu.hidden = !opening;
+    button.setAttribute("aria-expanded", String(opening));
+}
+
+function closeAccountMenu() {
+    const menu = $("accountMenu");
+    const button = $("profileButton");
+    if (menu) menu.hidden = true;
+    if (button) button.setAttribute("aria-expanded", "false");
+}
+
+async function handleAccountAction(action) {
+    closeAccountMenu();
+
+    if (action === "logout") {
+        await logout();
+        return;
+    }
+    if (action === "personalization") {
+        showView("memory");
+        return;
+    }
+    if (action === "settings") {
+        showView("more");
+        return;
+    }
+    if (action === "profile") {
+        const currentName = currentUser?.name || "";
+        const newName = prompt("Enter your display name:", currentName);
+        if (newName === null) return;
+        const cleanName = newName.trim();
+        if (cleanName.length < 2 || cleanName.length > 60) {
+            alert("Name must be between 2 and 60 characters.");
+            return;
+        }
+        try {
+            const data = await api("/api/profile", {
+                method: "PUT",
+                body: JSON.stringify({ name: cleanName })
+            });
+            currentUser = data.user || { ...currentUser, name: cleanName };
+            updateAccountDetails();
+            alert("Profile updated.");
+        } catch (error) {
+            alert(error.message);
+        }
+        return;
+    }
+    if (action === "upgrade") {
+        alert("Upgrade plans are not configured yet. Your current account remains on the free plan.");
+        return;
+    }
+    if (action === "help") {
+        alert("JARVIS AI Help\n\nUse New chat to start a conversation. Your recent chats are saved to your account and restored after you sign in again. For technical support, contact the website owner.");
+    }
+}
+
 function setupEvents() {
     $("authForm")?.addEventListener("submit", submitAuth);
 
@@ -929,7 +1039,18 @@ function setupEvents() {
     $("registerTab")?.addEventListener("click", () => setAuthMode("register"));
 
     $("logoutButton")?.addEventListener("click", logout);
+    $("profileButton")?.addEventListener("click", toggleAccountMenu);
+    document.querySelectorAll("[data-account-action]").forEach(item => {
+        item.addEventListener("click", () => handleAccountAction(item.dataset.accountAction));
+    });
+    document.addEventListener("click", event => {
+        if (!event.target.closest(".account-area")) closeAccountMenu();
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") closeAccountMenu();
+    });
 
+    // Correct HTML ID: newChat
     $("newChat")?.addEventListener("click", newChat);
 
     send?.addEventListener("click", sendMessage);
@@ -965,6 +1086,7 @@ function setupEvents() {
 
     $("micButton")?.addEventListener("click", startVoiceInput);
 
+    // Correct HTML ID: themeButton
     $("themeButton")?.addEventListener("click", toggleTheme);
     $("moreTheme")?.addEventListener("click", toggleTheme);
 

@@ -364,6 +364,32 @@ def logout():
 
 
 # =========================================================
+# PROFILE
+# =========================================================
+
+@app.route("/api/profile", methods=["PUT"])
+@login_required
+def update_profile():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    name = str(data.get("name", "")).strip()
+    if len(name) < 2 or len(name) > 60:
+        return json_error("Name must be between 2 and 60 characters.")
+
+    user = current_user()
+    user.name = name
+    try:
+        db.session.commit()
+        return jsonify({"success": True, "user": user_data(user)})
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Profile update failed")
+        return json_error("Could not update profile.", 500)
+
+
+# =========================================================
 # USER MEMORY
 # =========================================================
 

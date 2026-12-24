@@ -68,16 +68,29 @@
  <div class="section-head"><span>RECENTS</span></div>
  <div class="chat-history" id="chatHistory"></div>
 
- <div class="profile" id="profileButton">
-  <div class="profile-avatar">J</div>
-  <div>
-   <strong id="profileName">JARVIS User</strong>
-   <small id="profileEmail">Personal workspace</small>
+ <div class="account-area">
+  <button class="profile" id="profileButton" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+   <span class="profile-avatar" id="profileAvatar">J</span>
+   <span class="profile-identity">
+    <strong id="profileName">JARVIS User</strong>
+    <small id="profileEmail">Personal workspace</small>
+   </span>
+   <span class="dots">•••</span>
+  </button>
+  <div class="account-menu" id="accountMenu" hidden>
+   <div class="account-menu-heading">
+    <strong id="menuProfileName">JARVIS User</strong>
+    <small id="menuProfileEmail">Personal workspace</small>
+   </div>
+   <button type="button" class="account-menu-item" data-account-action="upgrade"><span>✦</span> Upgrade plan</button>
+   <button type="button" class="account-menu-item" data-account-action="personalization"><span>✧</span> Personalization</button>
+   <button type="button" class="account-menu-item" data-account-action="profile"><span>◉</span> Profile</button>
+   <button type="button" class="account-menu-item" data-account-action="settings"><span>⚙</span> Settings</button>
+   <div class="account-menu-divider"></div>
+   <button type="button" class="account-menu-item" data-account-action="help"><span>?</span> Help</button>
+   <button type="button" class="account-menu-item danger" data-account-action="logout"><span>↪</span> Log out</button>
   </div>
-  <span class="dots">•••</span>
  </div>
-
- <button class="secondary" id="logoutButton" style="width:100%">Sign out</button>
  <div class="sidebar-foot"><i></i> JARVIS SYSTEM ONLINE <span>v3.0</span></div>
 </aside>
 
