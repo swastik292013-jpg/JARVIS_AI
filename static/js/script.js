@@ -1,4 +1,3 @@
-
 "use strict";
 
 const $ = id => document.getElementById(id);
@@ -311,6 +310,16 @@ async function deleteChat(id) {
     }
 }
 
+function getMessageText(content) {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return String(content ?? "");
+
+    return content
+        .filter(part => part && part.type === "text")
+        .map(part => part.text || "")
+        .join("\n");
+}
+
 function addMessage(role, content) {
     if (!messagesBox) return;
 
@@ -321,12 +330,29 @@ function addMessage(role, content) {
 
     const text = document.createElement("div");
     text.className = "message-content";
-    text.textContent = String(content ?? "");
+    text.textContent = getMessageText(content);
 
     wrapper.appendChild(text);
-    messagesBox.appendChild(wrapper);
 
+    if (Array.isArray(content) && content.some(part =>
+        part && (part.type === "image_url" || part.type === "input_image")
+    )) {
+        const imageNote = document.createElement("div");
+        imageNote.className = "attachment-note";
+        imageNote.textContent = "Image attachment";
+        wrapper.appendChild(imageNote);
+    }
+
+    messagesBox.appendChild(wrapper);
     messagesBox.scrollTop = messagesBox.scrollHeight;
+}
+function fileToDataURL(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+        reader.readAsDataURL(file);
+    });
 }
 
 function setLoading(loading) {
@@ -342,63 +368,94 @@ function setLoading(loading) {
 
 async function sendMessage() {
     const text = input?.value.trim() || "";
+    const files = [...selectedFiles];
 
-    if ((!text && selectedFiles.length === 0) || isLoading) return;
+    if ((!text && files.length === 0) || isLoading) return;
+
+    const documentExtensions = ["txt", "pdf", "docx"];
+    const imageExtensions = ["png", "jpg", "jpeg", "webp"];
+    const unsupported = files.find(file => {
+        const extension = file.name.split(".").pop().toLowerCase();
+        return !documentExtensions.includes(extension) &&
+            !imageExtensions.includes(extension);
+    });
+
+    if (unsupported) {
+        addMessage("assistant",
+            `Unsupported file: ${unsupported.name}. Supported formats: TXT, PDF, DOCX, PNG, JPG, JPEG and WEBP.`);
+        return;
+    }
 
     setLoading(true);
 
     try {
-        let finalText = text || "Please analyze the attached documents.";
+        let finalText = text || (files.some(file =>
+            imageExtensions.includes(file.name.split(".").pop().toLowerCase())
+        ) ? "Please analyze the attached image(s)." : "Please analyze the attached document(s).");
 
-        // The current backend document analyzer supports TXT, PDF and DOCX.
-        for (const file of selectedFiles) {
+        const imageParts = [];
+
+        for (const file of files) {
             const extension = file.name.split(".").pop().toLowerCase();
 
-            if (!["txt", "pdf", "docx"].includes(extension)) {
-                throw new Error(
-                    `${file.name}: Current document analysis supports TXT, PDF and DOCX only.`
-                );
+            if (documentExtensions.includes(extension)) {
+                const form = new FormData();
+                form.append("file", file);
+                form.append("question", text || "Summarize this document.");
+
+                const result = await fetch("/api/files/analyze", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    body: form
+                });
+
+                const data = await result.json().catch(() => ({}));
+
+                if (!result.ok) {
+                    throw new Error(data.error || `${file.name}: document analysis failed.`);
+                }
+
+                const analysis = data.answer || data.result || data.analysis;
+                if (!analysis) {
+                    throw new Error(`${file.name}: the document analyzer returned no answer.`);
+                }
+
+                finalText += `\n\nDocument: ${file.name}\nAnalysis:\n${analysis}`;
+                continue;
             }
 
-            const form = new FormData();
-            form.append("file", file);
-            form.append("question", text || "Summarize this document.");
+            if (!file.type.startsWith("image/")) {
+                throw new Error(`${file.name}: this file is not a supported image.`);
+            }
 
-            const result = await fetch("/api/files/analyze", {
-                method: "POST",
-                credentials: "same-origin",
-                body: form
+            if (file.size > 5 * 1024 * 1024) {
+                throw new Error(`${file.name}: images must be 5 MB or smaller.`);
+            }
+
+            const dataURL = await fileToDataURL(file);
+            imageParts.push({
+                type: "image_url",
+                image_url: {
+                    url: dataURL
+                }
             });
-
-            const data = await result.json().catch(() => ({}));
-
-            if (!result.ok) {
-                throw new Error(data.error || "File analysis failed.");
-            }
-
-            const analysis = data.answer || data.result || data.analysis;
-
-            if (!analysis) {
-                throw new Error("The document analyzer returned no answer.");
-            }
-
-            finalText += `\n\nDocument: ${file.name}\nAnalysis:\n${analysis}`;
         }
 
-        messages.push({
-            role: "user",
-            content: finalText
-        });
+        const userContent = [
+            { type: "text", text: finalText },
+            ...imageParts
+        ];
 
-        addMessage(
-            "user",
-            text || `Attached ${selectedFiles.length} file(s)`
-        );
+        const userMessage = {
+            role: "user",
+            content: imageParts.length ? userContent : finalText
+        };
+
+        messages.push(userMessage);
+        addMessage("user", userMessage.content);
 
         if (welcome) welcome.style.display = "none";
-
         if (input) input.value = "";
-        clearAttachments();
 
         const response = await api("/api/chat", {
             method: "POST",
@@ -408,27 +465,31 @@ async function sendMessage() {
             })
         });
 
-        const reply = response.reply || response.answer;
+        const answer = response.reply || response.answer || response.message;
 
-        if (!reply) {
+        if (!answer) {
             throw new Error("JARVIS returned an empty response.");
         }
+
+        messages.push({
+            role: "assistant",
+            content: answer
+        });
+
+        addMessage("assistant", answer);
 
         if (response.chat_id) {
             currentChatId = response.chat_id;
         }
 
-        messages.push({
-            role: "assistant",
-            content: reply
-        });
+        await loadChats();
+        renderHistory();
 
-        addMessage("assistant", reply);
-
-        loadChats();
+        clearAttachments();
 
     } catch (error) {
         addMessage("assistant", `Error: ${error.message}`);
+        console.error("Send message error:", error);
     } finally {
         setLoading(false);
         input?.focus();
@@ -436,72 +497,55 @@ async function sendMessage() {
 }
 
 function showView(view) {
-    const allowedViews = [
-        "chat", "images", "library",
-        "plugins", "memory", "more"
-    ];
-
-    if (!allowedViews.includes(view)) return;
-
     currentView = view;
 
-    document.querySelectorAll(".view").forEach(element => {
-        element.style.display = "none";
-        element.classList.remove("active");
+    document.querySelectorAll(".view").forEach(section => {
+        section.classList.toggle("active", section.id === `${view}View`);
     });
 
-    const target = $(`${view}View`);
-
-    if (target) {
-        target.style.display = "";
-        target.classList.add("active");
-    }
-
-    document.querySelectorAll(".nav-item").forEach(item => {
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => {
         item.classList.toggle("active", item.dataset.view === view);
     });
 
     const titles = {
-        chat: "JARVIS Assistant",
+        chat: "JARVIS AI",
         images: "Image Search",
         library: "Library",
-        plugins: "JARVIS Tools",
-        memory: "JARVIS Memory",
+        plugins: "Plugins",
+        memory: "Memory",
         more: "More"
     };
 
     const title = $("topTitle");
-    if (title) title.textContent = titles[view];
-
-    const composer = $("composerSection");
-
-    if (composer) {
-        composer.style.display = view === "chat" ? "" : "none";
-    }
+    if (title) title.textContent = titles[view] || "JARVIS AI";
 
     closeMobileMenu();
 }
 
 async function loadMemory() {
+    const memoryBox = $("memoryText");
+    if (!memoryBox) return;
+
     try {
         const data = await api("/api/memory");
 
-        const memory = $("memoryText");
-        if (memory) memory.value = data.memory || "";
+        memoryBox.value = data.memory || "";
 
     } catch (error) {
-        console.error("Memory load:", error);
         showStatus("memoryStatus", error.message);
     }
 }
 
 async function saveMemory() {
-    const memory = $("memoryText")?.value || "";
+    const memoryBox = $("memoryText");
+    if (!memoryBox) return;
 
     try {
         await api("/api/memory", {
             method: "PUT",
-            body: JSON.stringify({ memory })
+            body: JSON.stringify({
+                memory: memoryBox.value
+            })
         });
 
         showStatus("memoryStatus", "Memory saved successfully.", true);
@@ -510,7 +554,6 @@ async function saveMemory() {
         showStatus("memoryStatus", error.message);
     }
 }
-
 async function searchImages(query, page = 1) {
     query = query.trim();
 
@@ -702,7 +745,6 @@ async function performWebSearch(query) {
         results.textContent = error.message;
     }
 }
-
 function startVoiceInput() {
     const SpeechRecognition =
         window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -880,7 +922,6 @@ async function checkHealth() {
 function editDisplayName() {
     alert("Display-name editing is not available in the current backend.");
 }
-
 function setupEvents() {
     $("authForm")?.addEventListener("submit", submitAuth);
 
@@ -889,7 +930,6 @@ function setupEvents() {
 
     $("logoutButton")?.addEventListener("click", logout);
 
-    // Correct HTML ID: newChat
     $("newChat")?.addEventListener("click", newChat);
 
     send?.addEventListener("click", sendMessage);
@@ -925,7 +965,6 @@ function setupEvents() {
 
     $("micButton")?.addEventListener("click", startVoiceInput);
 
-    // Correct HTML ID: themeButton
     $("themeButton")?.addEventListener("click", toggleTheme);
     $("moreTheme")?.addEventListener("click", toggleTheme);
 
