@@ -1,6 +1,8 @@
 
 import os
+import re
 import time
+import base64
 import requests
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -34,8 +36,167 @@ IDENTITY:
 """
 
 
+def env_models(name):
+    return [
+        item.strip()
+        for item in os.getenv(name, "").split(",")
+        if item.strip()
+    ]
+
+
+def has_images(messages):
+    for message in messages:
+        content = message.get("content")
+
+        if not isinstance(content, list):
+            continue
+
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                return True
+
+    return False
+
+
+def clean_content(content):
+    if isinstance(content, str):
+        content = content.strip()
+
+        if not content or len(content) > 12000:
+            raise RuntimeError("Message text is empty or too long.")
+
+        return content
+
+    if not isinstance(content, list) or not content:
+        raise RuntimeError("Invalid message content.")
+
+    cleaned = []
+    image_count = 0
+
+    for part in content:
+        if not isinstance(part, dict):
+            raise RuntimeError("Invalid message content block.")
+
+        part_type = part.get("type")
+
+        if part_type == "text":
+            text = part.get("text")
+
+            if not isinstance(text, str):
+                raise RuntimeError("Invalid text content.")
+
+            if len(text) > 12000:
+                raise RuntimeError("Message text is too long.")
+
+            if text.strip():
+                cleaned.append({
+                    "type": "text",
+                    "text": text.strip()
+                })
+
+        elif part_type == "image_url":
+            image_count += 1
+
+            if image_count > 5:
+                raise RuntimeError("Maximum 5 images are allowed.")
+
+            image_data = part.get("image_url")
+
+            if not isinstance(image_data, dict):
+                raise RuntimeError("Invalid image attachment.")
+
+            url = image_data.get("url", "")
+
+            if not isinstance(url, str):
+                raise RuntimeError("Invalid image URL.")
+
+            match = re.fullmatch(
+                r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)",
+                url
+            )
+
+            if not match:
+                raise RuntimeError(
+                    "Unsupported image format. Use PNG, JPG or WEBP."
+                )
+
+            encoded = match.group(2)
+
+            if len(encoded) > 7_000_000:
+                raise RuntimeError("Image is too large.")
+
+            try:
+                image_bytes = base64.b64decode(
+                    encoded,
+                    validate=True
+                )
+            except Exception as error:
+                raise RuntimeError("Invalid image data.") from error
+
+            if not image_bytes or len(image_bytes) > 5 * 1024 * 1024:
+                raise RuntimeError("Image must be 5 MB or smaller.")
+
+            mime = match.group(1)
+
+            if mime == "png" and not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("Invalid PNG image.")
+
+            if mime == "jpeg" and not image_bytes.startswith(b"\xff\xd8\xff"):
+                raise RuntimeError("Invalid JPG image.")
+
+            if mime == "webp" and not (
+                image_bytes.startswith(b"RIFF")
+                and image_bytes[8:12] == b"WEBP"
+            ):
+                raise RuntimeError("Invalid WEBP image.")
+
+            cleaned.append({
+                "type": "image_url",
+                "image_url": {"url": url}
+            })
+
+        else:
+            raise RuntimeError("Unsupported message content type.")
+
+    if not cleaned:
+        raise RuntimeError("Message content is empty.")
+
+    return cleaned
+
+
+def extract_answer(data):
+    choices = data.get("choices")
+
+    if not isinstance(choices, list) or not choices:
+        return ""
+
+    message = choices[0].get("message", {})
+
+    if not isinstance(message, dict):
+        return ""
+
+    answer = message.get("content")
+
+    if isinstance(answer, str):
+        return answer.strip()
+
+    if isinstance(answer, list):
+        parts = []
+
+        for part in answer:
+            if isinstance(part, dict):
+                text = part.get("text")
+
+                if isinstance(text, str):
+                    parts.append(text)
+
+        return "\n".join(parts).strip()
+
+    return ""
+
+
 def get_ai_response(messages, user_memory=None):
-    """Generate a JARVIS response using OpenRouter."""
+    """Generate a text or image-aware JARVIS response using OpenRouter."""
 
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
@@ -45,28 +206,40 @@ def get_ai_response(messages, user_memory=None):
             "Add it to your Render environment variables."
         )
 
-    primary_model = os.getenv(
-        "OPENROUTER_PRIMARY_MODEL",
-        "openrouter/free"
-    ).strip()
+    if not isinstance(messages, list) or not messages:
+        raise RuntimeError("No conversation messages were provided.")
 
-    fallback_models = [
-        item.strip()
-        for item in os.getenv(
-            "OPENROUTER_FALLBACK_MODELS", ""
-        ).split(",")
-        if item.strip()
-    ]
+    contains_images = has_images(messages)
+
+    if contains_images:
+        primary = os.getenv("OPENROUTER_VISION_MODEL", "").strip()
+
+        if not primary:
+            raise RuntimeError(
+                "Image understanding is not configured. "
+                "Set OPENROUTER_VISION_MODEL in Render."
+            )
+
+        models = [primary] + env_models(
+            "OPENROUTER_VISION_FALLBACK_MODELS"
+        )
+
+    else:
+        primary = os.getenv(
+            "OPENROUTER_PRIMARY_MODEL",
+            "openrouter/free"
+        ).strip()
+
+        models = [primary] + env_models(
+            "OPENROUTER_FALLBACK_MODELS"
+        )
 
     models = list(dict.fromkeys(
-        model for model in [primary_model] + fallback_models if model
+        model for model in models if model
     ))
 
     if not models:
         raise RuntimeError("No AI models are configured.")
-
-    if not isinstance(messages, list) or not messages:
-        raise RuntimeError("No conversation messages were provided.")
 
     system_content = DEFAULT_SYSTEM_PROMPT
 
@@ -83,28 +256,21 @@ def get_ai_response(messages, user_memory=None):
         "content": system_content
     }]
 
-    # Keep recent conversation context within reasonable limits.
     for message in messages[-30:]:
         if not isinstance(message, dict):
             continue
 
         role = message.get("role")
-        content = message.get("content")
 
         if role not in ("user", "assistant"):
             continue
 
-        if isinstance(content, str):
-            content = content.strip()
-            if not content:
-                continue
+        content = clean_content(message.get("content"))
 
-        elif isinstance(content, list):
-            if not content:
-                continue
-
-        else:
-            continue
+        if role == "assistant" and not isinstance(content, str):
+            raise RuntimeError(
+                "Assistant messages must contain text only."
+            )
 
         clean_messages.append({
             "role": role,
@@ -131,7 +297,6 @@ def get_ai_response(messages, user_memory=None):
     last_error = "No model returned a response."
 
     for model in models:
-
         payload = {
             "model": model,
             "messages": clean_messages,
@@ -139,21 +304,20 @@ def get_ai_response(messages, user_memory=None):
             "max_tokens": 2500
         }
 
-        # Retry temporary failures before moving to the next model.
         for attempt in range(2):
-
             try:
                 response = requests.post(
                     OPENROUTER_URL,
                     headers=headers,
                     json=payload,
-                    timeout=(15, 75)
+                    timeout=(15, 90)
                 )
 
                 if response.status_code != 200:
                     try:
                         error_data = response.json()
                         error_obj = error_data.get("error", {})
+
                         if isinstance(error_obj, dict):
                             error_message = error_obj.get(
                                 "message",
@@ -161,29 +325,39 @@ def get_ai_response(messages, user_memory=None):
                             )
                         else:
                             error_message = str(error_obj)
+
                     except (ValueError, AttributeError):
-                        error_message = response.text[:500]
+                        error_message = response.text[:400]
 
                     last_error = (
-                        f"Model {model} returned HTTP "
+                        f"Model {model}: HTTP "
                         f"{response.status_code}: {error_message}"
                     )
 
-                    # Authentication and account errors need configuration fixes.
-                    if response.status_code in (400, 401, 402, 403):
+                    if response.status_code in (401, 402, 403):
                         raise RuntimeError(last_error)
 
-                    # Retry rate limits and temporary server errors.
-                    if response.status_code == 429 or response.status_code >= 500:
+                    if (
+                        response.status_code == 429
+                        or response.status_code >= 500
+                    ):
                         if attempt == 0:
-                            retry_after = response.headers.get("Retry-After")
+                            retry_after = response.headers.get(
+                                "Retry-After"
+                            )
+
                             try:
-                                wait = min(max(float(retry_after), 1), 5)
+                                wait = min(
+                                    max(float(retry_after), 1),
+                                    5
+                                )
                             except (TypeError, ValueError):
                                 wait = 2
+
                             time.sleep(wait)
                             continue
 
+                    # Try the next configured model.
                     break
 
                 try:
@@ -192,32 +366,16 @@ def get_ai_response(messages, user_memory=None):
                     last_error = f"Model {model} returned invalid JSON."
                     break
 
-                choices = data.get("choices", [])
+                answer = extract_answer(data)
 
-                if not choices or not isinstance(choices, list):
-                    last_error = f"Model {model} returned no choices."
-                    break
-
-                message_data = choices[0].get("message", {})
-                answer = message_data.get("content")
-
-                if isinstance(answer, list):
-                    text_parts = []
-
-                    for part in answer:
-                        if isinstance(part, dict):
-                            text_value = part.get("text")
-                            if isinstance(text_value, str):
-                                text_parts.append(text_value)
-
-                    answer = "\n".join(text_parts)
-
-                if not isinstance(answer, str) or not answer.strip():
-                    last_error = f"Model {model} returned an empty answer."
+                if not answer:
+                    last_error = (
+                        f"Model {model} returned an empty answer."
+                    )
                     break
 
                 return {
-                    "answer": answer.strip(),
+                    "answer": answer,
                     "model": data.get("model") or model
                 }
 
@@ -237,12 +395,6 @@ def get_ai_response(messages, user_memory=None):
 
             except RuntimeError:
                 raise
-
-            except (KeyError, IndexError, TypeError, AttributeError) as error:
-                last_error = (
-                    f"Unexpected response from {model}: {error}"
-                )
-                break
 
     raise RuntimeError(
         "JARVIS could not get an AI response. " + last_error
