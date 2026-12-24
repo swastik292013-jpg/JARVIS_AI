@@ -1,47 +1,622 @@
-const $=id=>document.getElementById(id), input=$("messageInput"), send=$("sendButton"), messagesBox=$("messages"), welcome=$("welcome"), historyBox=$("chatHistory");
-let messages=[],chats=[],projects=[],currentChatId=null,isLoading=false,currentView="chat";
-const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}}, put=(k,v)=>localStorage.setItem(k,JSON.stringify(v)), id=()=>Date.now().toString()+Math.random().toString(16).slice(2,6);
-function scrollBottom(){ $("chatArea").scrollTop=$("chatArea").scrollHeight; }
-function addMessage(role,content,model=""){const w=document.createElement("div");w.className="message "+role;const a=document.createElement("div");a.className="avatar";a.textContent=role==="user"?"●":"✦";const c=document.createElement("div");c.className="message-content";const l=document.createElement("div");l.className="message-label";l.textContent=role==="user"?"YOU":"JARVIS";const t=document.createElement("div");t.textContent=content;c.append(l,t);if(model){const m=document.createElement("div");m.className="model-info";m.textContent="Model: "+model;c.append(m)}w.append(a,c);messagesBox.append(w);scrollBottom();return w}
-function save(){if(!messages.length)return;let chat=chats.find(x=>x.id===currentChatId);if(!chat){chat={id:currentChatId,title:messages[0].content.slice(0,42),messages:[],pinned:false,project:""};chats.unshift(chat)}chat.messages=[...messages];put("jarvisChats",chats);renderLists()}
-function renderLists(){historyBox.replaceChildren();$("pinnedList").replaceChildren();const pinned=chats.filter(c=>c.pinned);if(!pinned.length)$("pinnedList").innerHTML='<p class="muted small">Pinned chats appear here.</p>';pinned.forEach(c=>$("pinnedList").append(sideEntry(c,true)));if(!chats.length)historyBox.innerHTML='<p class="muted small">Your chats will appear here.</p>';chats.forEach(c=>historyBox.append(sideEntry(c,false)));renderProjects()}
-function sideEntry(c,pin){const row=document.createElement("div");row.className=pin?"side-entry":"history-item";const title=document.createElement("span");title.className="history-title";title.textContent=c.title||"New chat";row.append(title);if(!pin){const b=document.createElement("button");b.textContent=c.pinned?"★":"☆";b.title="Pin/unpin";b.onclick=e=>{e.stopPropagation();c.pinned=!c.pinned;put("jarvisChats",chats);renderLists()};row.append(b)}row.onclick=()=>loadChat(c.id);return row}
-function renderProjects(){const box=$("projectList");box.replaceChildren();if(!projects.length){box.innerHTML='<p class="muted small">Organize chats by project.</p>';return}projects.forEach(p=>{const b=document.createElement("div");b.className="side-entry";b.textContent="▱ "+p;box.append(b)})}
-function loadChat(cid){const c=chats.find(x=>x.id===cid);if(!c)return;currentChatId=cid;messages=[...c.messages];messagesBox.replaceChildren();messages.forEach(m=>addMessage(m.role,m.content));welcome.style.display="none";showView("chat");closeSidebar()}
-function newChat(){currentChatId=id();messages=[];messagesBox.replaceChildren();welcome.style.display="block";input.value="";showView("chat");input.focus();closeSidebar()}
-function showView(name){currentView=name;document.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));const target=$(name+"View")||$("chatView");target.classList.add("active");document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.view===name));$("topTitle").textContent=({chat:"JARVIS Assistant",images:"Images",library:"Library",plugins:"Plugins",more:"More"})[name]||"JARVIS";$("composerSection").style.display=name==="chat"?"block":"none";if(name==="library")renderLibrary();closeSidebar()}
-function renderLibrary(){const box=$("libraryItems");box.replaceChildren();if(!chats.length){box.textContent="No saved chats yet.";return}chats.forEach(c=>{const row=document.createElement("div");row.className="library-row";const s=document.createElement("span");s.textContent=c.title||"New chat";const b=document.createElement("button");b.textContent="Open";b.onclick=()=>loadChat(c.id);row.append(s,b);box.append(row)})}
-async function sendMessage(custom=null){if(isLoading)return;const text=(custom??input.value).trim();if(!text||text.length>12000)return;if(!currentChatId)currentChatId=id();isLoading=true;send.disabled=true;welcome.style.display="none";input.value="";input.style.height="auto";messages.push({role:"user",content:text});addMessage("user",text);const typing=addMessage("assistant","JARVIS is thinking...");typing.querySelector(".message-content").classList.add("typing");try{if(/\b(show|find|search|send|give|need|dikhao|dhoondo|bhejo|chahiye)\b.*\b(image|images|photo|photos|pic|pics|picture|pictures|wallpaper|illustration|tasveer)\b|\b(image|photo|pic|picture|wallpaper|tasveer)\b.*\b(of|for|about|ki|ka|ke)\b/i.test(text)){const q=text.replace(/^(please\s+)?(show|find|search|send|give|need|dikhao|dhoondo|bhejo|chahiye)\s+(me\s+)?/i,"").replace(/\b(images?|photos?|pics?|pictures?|wallpapers?|illustrations?)\b/ig," ").replace(/\b(of|for|about|some|a|an|the|ki|ka|ke)\b/ig," ").trim()||text;const r=await fetch("/api/images/search?q="+encodeURIComponent(q));const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||"Image search failed.");typing.remove();const reply=d.images.length?`I found ${d.images.length} openly licensed image results for “${q}”. Open an image to view or save it. Check its license before reuse.`:`I couldn't find images for “${q}”. Try another description.`;messages.push({role:"assistant",content:reply});addMessage("assistant",reply,"Image search");if(d.images.length)appendImagesToChat(d.images);save();return}const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify({messages:messages.slice(-30)})});const raw=await r.text();let data;try{data=JSON.parse(raw)}catch{const hint=raw.trim().startsWith("<")?"The server returned an HTML page instead of JSON. The Render deployment may be outdated or the API route is unavailable.":"The server returned an unreadable response.";throw Error(hint+" Please check Render Logs and confirm the latest deployment is live.")}if(!r.ok||!data.success)throw Error(data.error||`Server error (${r.status}).`);typing.remove();messages.push({role:"assistant",content:data.reply});addMessage("assistant",data.reply,data.model||"Hybrid AI");if(window.jarvisVoiceOn&&"speechSynthesis" in window)speechSynthesis.speak(new SpeechSynthesisUtterance(data.reply));save()}catch(e){typing.remove();addMessage("assistant","Sorry, something went wrong: "+e.message)}finally{isLoading=false;send.disabled=false;input.focus()}}
-send.onclick=()=>sendMessage();input.onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();sendMessage()}};input.oninput=()=>{input.style.height="auto";input.style.height=Math.min(input.scrollHeight,140)+"px"};$("newChat").onclick=newChat;document.querySelectorAll(".suggestion").forEach(b=>b.onclick=()=>sendMessage(b.dataset.prompt));document.querySelectorAll(".nav-item").forEach(b=>b.onclick=()=>showView(b.dataset.view));$("addProject").onclick=()=>{const p=prompt("Name your project:");if(p&&p.trim()){projects.push(p.trim());put("jarvisProjects",projects);renderProjects()}};$("pinInfo").onclick=()=>alert("Use the ☆ button beside a recent chat to pin it.");
-async function fetchImageResults(query, target){
- const notice=$("imageNotice");
- if(notice) notice.textContent="Searching openly licensed images…";
- if(target) target.innerHTML="";
- try{
-  const response=await fetch("/api/images/search?q="+encodeURIComponent(query),{headers:{"Accept":"application/json"}});
-  const raw=await response.text(); let data;
-  try{data=JSON.parse(raw)}catch{throw Error("Server returned an unexpected response. Check Render deployment and logs.")}
-  if(!response.ok||!data.success) throw Error(data.error||"Image search failed.");
-  if(!data.images.length){if(target)target.textContent="No matching images found. Try a different search.";if(notice)notice.textContent="No results found.";return data.images}
-  if(target) target.innerHTML=data.images.map((im,i)=>`<article class="image-result"><a href="${escapeAttr(im.source||im.url)}" target="_blank" rel="noopener"><img src="${escapeAttr(im.thumbnail||im.url)}" alt="${escapeAttr(im.title)}" loading="lazy"></a><b>${escapeHtml(im.title)}</b><small>By ${escapeHtml(im.creator)} · ${escapeHtml(im.license)}</small><div class="image-links"><a href="${escapeAttr(im.url)}" target="_blank" rel="noopener">Open / save image</a><a href="${escapeAttr(im.source||im.url)}" target="_blank" rel="noopener">Source</a></div></article>`).join("");
-  if(notice)notice.textContent=`Found ${data.images.length} images. Check each source and license before reuse.`;
-  return data.images;
- }catch(err){if(notice)notice.textContent=err.message;if(target)target.textContent=err.message;throw err}
+
+const $ = id => document.getElementById(id);
+
+const input = $("messageInput");
+const send = $("sendButton");
+const messagesBox = $("messages");
+const welcome = $("welcome");
+const historyBox = $("chatHistory");
+
+let messages = [];
+let chats = [];
+let projects = [];
+let currentChatId = null;
+let isLoading = false;
+let currentView = "chat";
+let authMode = "login";
+let selectedFiles = [];
+let imageQuery = "";
+let imagePage = 1;
+let hasMoreImages = false;
+
+const get = (key, fallback) => {
+    try {
+        return JSON.parse(localStorage.getItem(key)) ?? fallback;
+    } catch {
+        return fallback;
+    }
+};
+
+const put = (key, value) =>
+    localStorage.setItem(key, JSON.stringify(value));
+
+async function api(url, options = {}) {
+    const response = await fetch(url, {
+        credentials: "same-origin",
+        ...options,
+        headers: {
+            ...(options.body instanceof FormData
+                ? {}
+                : { "Content-Type": "application/json" }),
+            ...options.headers
+        }
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        throw new Error(data.error || data.message || `Request failed (${response.status})`);
+    }
+
+    return data;
 }
-function escapeHtml(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
-function escapeAttr(v){return escapeHtml(v)}
-function appendImagesToChat(images){
- const wrap=document.createElement("div");wrap.className="chat-image-grid";
- images.forEach(im=>{const card=document.createElement("article");card.className="chat-image-card";const link=document.createElement("a");link.href=im.source||im.url;link.target="_blank";link.rel="noopener";const img=document.createElement("img");img.src=im.thumbnail||im.url;img.alt=im.title||"Image result";img.loading="lazy";link.append(img);const title=document.createElement("b");title.textContent=im.title||"Image";const small=document.createElement("small");small.textContent=`${im.creator||"Creator unknown"} · ${im.license||"Check license"}`;const save=document.createElement("a");save.href=im.url;save.target="_blank";save.rel="noopener";save.textContent="Open / save";card.append(link,title,small,save);wrap.append(card)});messagesBox.append(wrap);scrollBottom();
+
+function showStatus(id, message, success = false) {
+    const element = $(id);
+    if (!element) return;
+
+    element.textContent = message;
+    element.style.color = success ? "#35c98b" : "#ff7777";
 }
-$("searchImages").onclick=async()=>{const q=$("imagePrompt").value.trim();if(!q)return $("imageNotice").textContent="Enter what you want to find.";try{await fetchImageResults(q,$("imageResults"))}catch{}};
-$("openImageSearch").onclick=()=>showView("images");
-$("webSearchButton").onclick=async()=>{const q=$("webQuery").value.trim();const box=$("webResults");if(!q)return;box.textContent="Searching…";try{const r=await fetch("/api/search?q="+encodeURIComponent(q));const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||"Search failed");box.innerHTML=d.results.length?d.results.map(x=>`<div class="web-result"><a href="${escapeAttr(x.url)}" target="_blank" rel="noopener">${escapeHtml(x.title)}</a><p>${escapeHtml(x.snippet)}</p></div>`).join(""):"No results found."}catch(e){box.textContent=e.message}};
-$("analyzeFile").onclick=async()=>{const f=$("documentFile").files[0];const status=$("fileStatus");if(!f){status.textContent="Choose a TXT, PDF or DOCX file first.";return}status.textContent="Uploading and analyzing…";const fd=new FormData();fd.append("file",f);fd.append("question",$("fileQuestion").value||"Summarize this document and explain its key points.");try{const r=await fetch("/api/files/analyze",{method:"POST",body:fd,headers:{"Accept":"application/json"}});const d=await r.json();if(!r.ok||!d.success)throw Error(d.error||"File analysis failed.");status.textContent="Analysis complete.";showView("chat");if(!currentChatId)currentChatId=id();addMessage("assistant",d.reply,d.model);messages.push({role:"assistant",content:d.reply});save()}catch(e){status.textContent=e.message}};
-const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
-let recognition=null;
-if(SpeechRecognition){recognition=new SpeechRecognition();recognition.lang="en-IN";recognition.interimResults=false;recognition.onstart=()=>{$("voiceStatus").textContent="Listening… speak now.";};recognition.onresult=e=>{input.value=e.results[0][0].transcript;sendMessage()};recognition.onerror=()=>{$("voiceStatus").textContent="Microphone unavailable or permission denied.";};recognition.onend=()=>{$("voiceStatus").textContent="Voice input ready.";};$("micButton").onclick=()=>{try{recognition.start()}catch(e){$("voiceStatus").textContent="Voice input is already active."}}}else{$("micButton").disabled=true;$("voiceStatus").textContent="Voice input is not supported in this browser. Try Chrome or Edge."}
-$("voiceTest").onclick=()=>{window.jarvisVoiceOn=!window.jarvisVoiceOn;if(!window.jarvisVoiceOn){$("voiceStatus").textContent="Spoken replies are off.";return} $("voiceStatus").textContent="Spoken replies are on. Testing voice.";if(!("speechSynthesis" in window))return $("voiceStatus").textContent="Speech output is not supported in this browser.";const utterance=new SpeechSynthesisUtterance("Hello. JARVIS voice system is online.");utterance.lang="en-IN";speechSynthesis.speak(utterance);$("voiceStatus").textContent="Speaking test phrase."};
-$("themeButton").onclick=()=>document.body.classList.toggle("light");$("moreTheme").onclick=()=>document.body.classList.toggle("light");$("editProfile").onclick=()=>{const n=prompt("Display name:",localStorage.getItem("jarvisName")||"JARVIS User");if(n&&n.trim()){localStorage.setItem("jarvisName",n.trim());updateProfile()}};function updateProfile(){const n=localStorage.getItem("jarvisName")||"JARVIS User";$("profileName").textContent=n;$("profileSummary").textContent="Signed in as "+n} $("profileButton").onclick=()=>$("editProfile").click();$("clearChats").onclick=()=>{if(confirm("Delete all chats saved in this browser?")){chats=[];put("jarvisChats",chats);renderLists();renderLibrary();newChat()}};$("checkHealth").onclick=async()=>{try{const r=await fetch("/api/health");const d=await r.json();$("healthResult").textContent="System status: "+d.status}catch{$("healthResult").textContent="Could not reach server."}};
-const sidebar=$("sidebar"),overlay=$("mobileOverlay");$("menuButton").onclick=()=>{sidebar.classList.add("open");overlay.classList.add("show")};$("closeSide").onclick=closeSidebar;function closeSidebar(){sidebar.classList.remove("open");overlay.classList.remove("show")}overlay.onclick=closeSidebar;
-chats=get("jarvisChats",[]);projects=get("jarvisProjects",[]);renderLists();updateProfile();newChat();
+
+function showApp(loggedIn) {
+    const auth = $("authScreen");
+    const app = $("appShell");
+
+    if (auth) auth.style.display = loggedIn ? "none" : "grid";
+    if (app) app.style.display = loggedIn ? "" : "none";
+}
+
+function setAuthMode(mode) {
+    authMode = mode;
+
+    const nameField = $("authName");
+    const submit = $("authSubmit");
+    const title = $("authTitle");
+    const registerTab = $("registerTab");
+    const loginTab = $("loginTab");
+
+    if (nameField) {
+        nameField.style.display = mode === "register" ? "block" : "none";
+    }
+
+    if (submit) {
+        submit.textContent = mode === "register" ? "Create account" : "Login";
+    }
+
+    if (title) {
+        title.textContent = mode === "register" ? "Create your account" : "Welcome to JARVIS";
+    }
+
+    if (registerTab) registerTab.classList.toggle("active", mode === "register");
+    if (loginTab) loginTab.classList.toggle("active", mode === "login");
+
+    showStatus("authStatus", "");
+}
+
+async function submitAuth(event) {
+    event.preventDefault();
+
+    const name = $("authName")?.value.trim() || "";
+    const email = $("authEmail")?.value.trim() || "";
+    const password = $("authPassword")?.value || "";
+
+    if (!email || !password || (authMode === "register" && !name)) {
+        showStatus("authStatus", "Please fill in all required fields.");
+        return;
+    }
+
+    try {
+        const endpoint = authMode === "register"
+            ? "/api/auth/register"
+            : "/api/auth/login";
+
+        await api(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ name, email, password })
+        });
+
+        showApp(true);
+        await initializeApp();
+    } catch (error) {
+        showStatus("authStatus", error.message);
+    }
+}
+
+async function logout() {
+    try {
+        await api("/api/auth/logout", { method: "POST" });
+    } catch (error) {
+        console.error(error);
+    }
+
+    messages = [];
+    chats = [];
+    currentChatId = null;
+    showApp(false);
+}
+
+async function checkLogin() {
+    try {
+        await api("/api/auth/me");
+        showApp(true);
+        await initializeApp();
+    } catch {
+        showApp(false);
+    }
+}
+
+async function initializeApp() {
+    await Promise.allSettled([
+        loadChats(),
+        loadMemory()
+    ]);
+
+    renderHistory();
+    showView("chat");
+}
+
+function newChat() {
+    currentChatId = null;
+    messages = [];
+
+    if (messagesBox) messagesBox.innerHTML = "";
+    if (welcome) welcome.style.display = "";
+
+    renderHistory();
+    showView("chat");
+    input?.focus();
+}
+
+async function loadChats() {
+    try {
+        const data = await api("/api/chats");
+        chats = Array.isArray(data) ? data : (data.chats || []);
+        renderHistory();
+    } catch (error) {
+        console.error("Chat history:", error);
+    }
+}
+
+function renderHistory() {
+    if (!historyBox) return;
+
+    historyBox.innerHTML = "";
+
+    chats.forEach(chat => {
+        const item = document.createElement("button");
+        item.className = "history-item";
+        item.textContent = chat.title || "New chat";
+        item.type = "button";
+
+        item.addEventListener("click", () => openChat(chat.id));
+
+        historyBox.appendChild(item);
+    });
+}
+
+async function openChat(id) {
+    try {
+        const data = await api(`/api/chats/${encodeURIComponent(id)}`);
+
+        currentChatId = id;
+        messages = data.messages || [];
+
+        if (messagesBox) messagesBox.innerHTML = "";
+        if (welcome) welcome.style.display = "none";
+
+        messages.forEach(message => {
+            addMessage(message.role, message.content);
+        });
+
+        showView("chat");
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+async function deleteChat(id) {
+    try {
+        await api(`/api/chats/${encodeURIComponent(id)}`, {
+            method: "DELETE"
+        });
+
+        chats = chats.filter(chat => String(chat.id) !== String(id));
+
+        if (String(currentChatId) === String(id)) {
+            newChat();
+        }
+
+        renderHistory();
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+function addMessage(role, content) {
+    if (!messagesBox) return;
+
+    const wrapper = document.createElement("div");
+    wrapper.className = `message ${role === "user" ? "user-message" : "assistant-message"}`;
+
+    const text = document.createElement("div");
+    text.className = "message-content";
+    text.textContent = content;
+
+    wrapper.appendChild(text);
+    messagesBox.appendChild(wrapper);
+
+    messagesBox.scrollTop = messagesBox.scrollHeight;
+}
+
+function setLoading(loading) {
+    isLoading = loading;
+
+    if (send) send.disabled = loading;
+    if (input) input.disabled = loading;
+}
+
+async function sendMessage() {
+    const text = input?.value.trim();
+
+    if ((!text && selectedFiles.length === 0) || isLoading) return;
+
+    setLoading(true);
+
+    try {
+        let finalText = text || "Please analyze the attached documents.";
+
+        // Analyze supported documents before sending the question.
+        for (const file of selectedFiles) {
+            const extension = file.name.split(".").pop().toLowerCase();
+
+            if (!["txt", "pdf", "docx"].includes(extension)) {
+                throw new Error(`${file.name}: Only TXT, PDF and DOCX are supported by the current analyzer.`);
+            }
+
+            const form = new FormData();
+            form.append("file", file);
+            form.append("question", text || "Summarize this document.");
+
+            const result = await fetch("/api/files/analyze", {
+                method: "POST",
+                credentials: "same-origin",
+                body: form
+            });
+
+            const data = await result.json();
+
+            if (!result.ok) {
+                throw new Error(data.error || "File analysis failed.");
+            }
+
+            finalText += `\n\nDocument: ${file.name}\nAnalysis: ${data.answer || data.result || data.analysis || JSON.stringify(data)}`;
+        }
+
+        messages.push({ role: "user", content: finalText });
+        addMessage("user", text || `Attached ${selectedFiles.length} file(s)`);
+
+        if (welcome) welcome.style.display = "none";
+
+        input.value = "";
+        clearAttachments();
+
+        const response = await api("/api/chat", {
+            method: "POST",
+            body: JSON.stringify({
+                messages: messages.slice(-30),
+                chat_id: currentChatId
+            })
+        });
+
+        const reply = response.reply || response.answer || "I couldn't generate a response.";
+
+        if (response.chat_id) currentChatId = response.chat_id;
+
+        messages.push({ role: "assistant", content: reply });
+        addMessage("assistant", reply);
+
+        await loadChats();
+
+    } catch (error) {
+        addMessage("assistant", `Error: ${error.message}`);
+    } finally {
+        setLoading(false);
+        input?.focus();
+    }
+}
+
+function showView(view) {
+    currentView = view;
+
+    document.querySelectorAll(".view").forEach(element => {
+        element.style.display = "none";
+    });
+
+    const target = $(`${view}View`);
+    if (target) target.style.display = "";
+
+    document.querySelectorAll(".nav-item").forEach(item => {
+        item.classList.toggle("active", item.dataset.view === view);
+    });
+}
+
+async function loadMemory() {
+    try {
+        const data = await api("/api/memory");
+
+        const memory = $("memoryText");
+        if (memory) memory.value = data.memory || "";
+    } catch (error) {
+        console.error("Memory load:", error);
+    }
+}
+
+async function saveMemory() {
+    const memory = $("memoryText")?.value || "";
+
+    try {
+        await api("/api/memory", {
+            method: "PUT",
+            body: JSON.stringify({ memory })
+        });
+
+        showStatus("memoryStatus", "Memory saved successfully.", true);
+    } catch (error) {
+        showStatus("memoryStatus", error.message);
+    }
+}
+
+async function searchImages(query, page = 1) {
+    imageQuery = query;
+    imagePage = page;
+
+    const results = $("imageResults");
+    if (!results) return;
+
+    results.innerHTML = "<p>Searching images...</p>";
+
+    try {
+        const data = await api(
+            `/api/images/search?q=${encodeURIComponent(query)}&page=${page}`
+        );
+
+        const images = data.images || [];
+        hasMoreImages = Boolean(data.has_more);
+
+        results.innerHTML = "";
+
+        images.forEach(image => {
+            const card = document.createElement("div");
+            card.className = "image-card";
+
+            const img = document.createElement("img");
+            img.src = image.url || image.thumbnail || "";
+            img.alt = image.title || query;
+            img.loading = "lazy";
+
+            const caption = document.createElement("p");
+            caption.textContent = image.title || "Image";
+
+            card.append(img, caption);
+            results.appendChild(card);
+        });
+
+        if (!images.length) {
+            results.textContent = "No images found.";
+        }
+
+        const label = $("imagePageLabel");
+        if (label) label.textContent = `Page ${page}`;
+
+        const previous = $("previousImages");
+        const next = $("nextImages");
+
+        if (previous) previous.disabled = page <= 1;
+        if (next) next.disabled = !hasMoreImages;
+
+    } catch (error) {
+        results.textContent = error.message;
+    }
+}
+
+function previousImagePage() {
+    if (imagePage > 1) searchImages(imageQuery, imagePage - 1);
+}
+
+function nextImagePage() {
+    if (hasMoreImages) searchImages(imageQuery, imagePage + 1);
+}
+
+function renderAttachments() {
+    const preview = $("attachmentPreview");
+    if (!preview) return;
+
+    preview.innerHTML = "";
+
+    selectedFiles.forEach((file, index) => {
+        const chip = document.createElement("div");
+        chip.className = "attachment-chip";
+
+        const name = document.createElement("span");
+        name.textContent = file.name;
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "×";
+        remove.addEventListener("click", () => {
+            selectedFiles.splice(index, 1);
+            renderAttachments();
+        });
+
+        chip.append(name, remove);
+        preview.appendChild(chip);
+    });
+}
+
+function addAttachments(event) {
+    const files = Array.from(event.target.files || []);
+
+    for (const file of files) {
+        if (file.size > 10 * 1024 * 1024) {
+            alert(`${file.name} is larger than 10 MB.`);
+            continue;
+        }
+
+        if (selectedFiles.length >= 5) {
+            alert("Maximum 5 files allowed.");
+            break;
+        }
+
+        selectedFiles.push(file);
+    }
+
+    renderAttachments();
+    event.target.value = "";
+}
+
+function clearAttachments() {
+    selectedFiles = [];
+    renderAttachments();
+}
+
+async function performWebSearch(query) {
+    const results = $("searchResults");
+    if (!results) return;
+
+    results.textContent = "Searching the web...";
+
+    try {
+        const data = await api(`/api/search?q=${encodeURIComponent(query)}`);
+        const items = data.results || [];
+
+        results.innerHTML = "";
+
+        items.forEach(item => {
+            const card = document.createElement("div");
+            card.className = "search-result";
+
+            const link = document.createElement("a");
+            link.href = item.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = item.title || item.url;
+
+            const description = document.createElement("p");
+            description.textContent = item.snippet || "";
+
+            card.append(link, description);
+            results.appendChild(card);
+        });
+
+        if (!items.length) results.textContent = "No results found.";
+
+    } catch (error) {
+        results.textContent = error.message;
+    }
+}
+
+function startVoiceInput() {
+    const SpeechRecognition =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+        alert("Voice input is not supported in this browser.");
+        return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = true;
+
+    recognition.onresult = event => {
+        let transcript = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript;
+        }
+
+        if (input) input.value = transcript;
+    };
+
+    recognition.onerror = event => {
+        console.error("Voice input:", event.error);
+    };
+
+    recognition.start();
+}
+
+function speak(text) {
+    if (!("speechSynthesis" in window)) return;
+
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-IN";
+
+    window.speechSynthesis.speak(utterance);
+}
+
+function toggleTheme() {
+    document.body.classList.toggle("light");
+
+    const theme = document.body.classList.contains("light")
+        ? "light"
+        : "dark";
+
+    localStorage.setItem("jarvis-theme", theme);
+}
+
+function restoreTheme() {
+    if (localStorage.getItem("jarvis-theme") === "light") {
+        document.body.classList.add("light");
+    }
+}
+
+function setupEvents() {
+    $("authForm")?.addEventListener("submit", submitAuth);
+
+    $("loginTab")?.addEventListener("click", () => setAuthMode("login"));
+    $("registerTab")?.addEventListener("click", () => setAuthMode("register"));
+
+    $("logoutButton")?.addEventListener("click", logout);
+    $("newChatButton")?.addEventListener("click", newChat);
+
+    send?.addEventListener("click", sendMessage);
+
+    input?.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            sendMessage();
+        }
+    });
+
+    $("saveMemory")?.addEventListener("click", saveMemory);
+    $("loadMemory")?.addEventListener("click", loadMemory);
+
+    $("previousImages")?.addEventListener("click", previousImagePage);
+    $("nextImages")?.addEventListener("click", nextImagePage);
+
+    $("attachButton")?.addEventListener("click", () => $("fileInput")?.click());
+    $("fileInput")?.addEventListener("change", addAttachments);
+
+    $("micButton")?.addEventListener("click", startVoiceInput);
+    $("themeToggle")?.addEventListener("click", toggleTheme);
+
+    document.querySelectorAll(".nav-item[data-view]").forEach(item => {
+        item.addEventListener("click", () => showView(item.dataset.view));
+    });
+
+    document.querySelectorAll("[data-prompt]").forEach(item => {
+        item.addEventListener("click", () => {
+            if (input) input.value = item.dataset.prompt;
+            sendMessage();
+        });
+    });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    restoreTheme();
+    setupEvents();
+    checkLogin();
+});

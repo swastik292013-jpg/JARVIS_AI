@@ -1,8 +1,12 @@
+
 Flask
 gunicorn
 python-dotenv
 requests
 Flask-Limiter
+Flask-SQLAlchemy
+SQLAlchemy
+psycopg[binary]
 beautifulsoup4
 pypdf
 python-docx
