@@ -1,1150 +1,137 @@
-"use strict";
-
-const $ = id => document.getElementById(id);
-
-const input = $("messageInput");
-const send = $("sendButton");
-const messagesBox = $("messages");
-const welcome = $("welcome");
-const historyBox = $("chatHistory");
-
-let messages = [];
-let chats = [];
+const $ = (id) => document.getElementById(id);
+let user = null;
 let currentChatId = null;
-let isLoading = false;
-let currentView = "chat";
-let authMode = "login";
-let selectedFiles = [];
-let imageQuery = "";
+let messages = [];
+let pendingFiles = [];
 let imagePage = 1;
-let hasMoreImages = false;
-let currentUser = null;
-
-const get = (key, fallback) => {
-    try {
-        return JSON.parse(localStorage.getItem(key)) ?? fallback;
-    } catch {
-        return fallback;
-    }
-};
-
-const put = (key, value) => {
-    localStorage.setItem(key, JSON.stringify(value));
-};
+let imageQuery = "";
+let authMode = "login";
 
 async function api(url, options = {}) {
-    const isForm = options.body instanceof FormData;
-
-    const response = await fetch(url, {
-        credentials: "same-origin",
-        ...options,
-        headers: {
-            ...(isForm ? {} : { "Content-Type": "application/json" }),
-            ...options.headers
-        }
-    });
-
-    const data = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-        throw new Error(
-            data.error || data.message || `Request failed (${response.status})`
-        );
-    }
-
-    return data;
+  const config = { credentials: "same-origin", ...options, headers: { ...(options.headers || {}) } };
+  if (options.body && !(options.body instanceof FormData)) config.headers["Content-Type"] = "application/json";
+  const response = await fetch(url, config);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+  return data;
 }
-
-function showStatus(id, message, success = false) {
-    const element = $(id);
-    if (!element) return;
-
-    element.textContent = message;
-    element.style.color = success ? "#35c98b" : "#ff7777";
-}
-
-function showApp(loggedIn) {
-    const auth = $("authScreen");
-    const app = $("appShell");
-
-    if (auth) auth.style.display = loggedIn ? "none" : "grid";
-    if (app) app.style.display = loggedIn ? "" : "none";
-}
-
+function toast(message) { const el = $("toast"); el.textContent = message; el.classList.remove("hidden"); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.add("hidden"), 3200); }
 function setAuthMode(mode) {
-    authMode = mode;
-
-    const isRegister = mode === "register";
-    const nameField = $("authName");
-    const nameLabel = $("nameLabel");
-    const password = $("authPassword");
-    const submit = $("authSubmit");
-
-    if (nameField) {
-        nameField.hidden = !isRegister;
-        nameField.style.display = isRegister ? "block" : "none";
-        nameField.required = isRegister;
-    }
-
-    if (nameLabel) nameLabel.hidden = !isRegister;
-
-    if (password) {
-        password.autocomplete = isRegister ? "new-password" : "current-password";
-    }
-
-    if (submit) {
-        submit.textContent = isRegister ? "Create account" : "Login to JARVIS";
-    }
-
-    $("registerTab")?.classList.toggle("active", isRegister);
-    $("loginTab")?.classList.toggle("active", !isRegister);
-
-    showStatus("authStatus", "");
+  authMode = mode;
+  $("loginTab").classList.toggle("active", mode === "login");
+  $("registerTab").classList.toggle("active", mode === "register");
+  $("nameField").classList.toggle("hidden", mode !== "register");
+  $("authName").required = mode === "register";
+  $("authSubmit").textContent = mode === "login" ? "Login" : "Create account";
+  $("authPassword").autocomplete = mode === "login" ? "current-password" : "new-password";
+  $("authError").textContent = "";
 }
-
-async function submitAuth(event) {
-    event.preventDefault();
-
-    const name = $("authName")?.value.trim() || "";
-    const email = $("authEmail")?.value.trim() || "";
-    const password = $("authPassword")?.value || "";
-
-    if (!email || !password || (authMode === "register" && !name)) {
-        showStatus("authStatus", "Please fill in all required fields.");
-        return;
-    }
-
-    const submit = $("authSubmit");
-    if (submit) {
-        submit.disabled = true;
-        submit.textContent = "Please wait...";
-    }
-
-    try {
-        const endpoint = authMode === "register"
-            ? "/api/auth/register"
-            : "/api/auth/login";
-
-        const authData = await api(endpoint, {
-            method: "POST",
-            body: JSON.stringify({ name, email, password })
-        });
-
-        currentUser = authData.user || null;
-        updateAccountDetails();
-        showApp(true);
-        await initializeApp();
-
-    } catch (error) {
-        showStatus("authStatus", error.message);
-    } finally {
-        if (submit) submit.disabled = false;
-        setAuthMode(authMode);
-    }
+function showApp() { $("authScreen").classList.add("hidden"); $("appShell").classList.remove("hidden"); }
+function showAuth() { $("appShell").classList.add("hidden"); $("authScreen").classList.remove("hidden"); }
+function updateAccount() { $("accountName").textContent = user.name; $("accountEmail").textContent = user.email; $("avatar").textContent = (user.name || "J").charAt(0).toUpperCase(); }
+function escapeHTML(value) { return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function addTextWithBreaks(parent, text) { const lines = String(text).split("\n"); lines.forEach((line, i) => { if (i) parent.append(document.createElement("br")); parent.append(document.createTextNode(line)); }); }
+function renderContent(container, content) {
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map(p => p.type === "text" ? p.text : "[Image attachment]").join("\n") : "";
+  const fence = /```([\w+#.-]*)[ \t]*\n?([\s\S]*?)```/g;
+  let cursor = 0, match;
+  while ((match = fence.exec(text)) !== null) {
+    addTextWithBreaks(container, text.slice(cursor, match.index));
+    const block = document.createElement("div"); block.className = "code-block";
+    const head = document.createElement("div"); head.className = "code-block-header";
+    const lang = document.createElement("span"); lang.textContent = match[1] || "CODE"; lang.className = "code-language";
+    const copy = document.createElement("button"); copy.className = "copy-code-button"; copy.textContent = "Copy code";
+    const codeText = match[2].replace(/\n$/, "");
+    copy.addEventListener("click", async () => { try { await navigator.clipboard.writeText(codeText); copy.textContent = "Copied"; } catch { const area = document.createElement("textarea"); area.value = codeText; document.body.append(area); area.select(); document.execCommand("copy"); area.remove(); copy.textContent = "Copied"; } setTimeout(() => copy.textContent = "Copy code", 1500); });
+    head.append(lang, copy); const pre = document.createElement("pre"); const code = document.createElement("code"); code.textContent = codeText; pre.append(code); block.append(head, pre); container.append(block); cursor = fence.lastIndex;
+  }
+  addTextWithBreaks(container, text.slice(cursor));
 }
-
-async function checkLogin() {
-    try {
-        const data = await api("/api/auth/me");
-
-        if (data.logged_in === true) {
-            currentUser = data.user || null;
-            updateAccountDetails();
-            showApp(true);
-            await initializeApp();
-        } else {
-            currentUser = null;
-            showApp(false);
-            setAuthMode("login");
-        }
-
-    } catch {
-        showApp(false);
-        setAuthMode("login");
-    }
+function renderMessage(message) {
+  const row = document.createElement("article"); row.className = `message ${message.role === "user" ? "user-message" : "assistant-message"}`;
+  const avatar = document.createElement("div"); avatar.className = "message-avatar"; avatar.textContent = message.role === "user" ? (user?.name || "U").charAt(0).toUpperCase() : "J";
+  const body = document.createElement("div"); body.className = "message-body";
+  const label = document.createElement("div"); label.className = "message-label"; label.textContent = message.role === "user" ? "YOU" : "JARVIS";
+  const content = document.createElement("div"); content.className = "message-content"; renderContent(content, message.content);
+  body.append(label, content); row.append(avatar, body); $("messages").append(row);
 }
-
-async function logout() {
-    try {
-        await api("/api/auth/logout", { method: "POST" });
-    } catch (error) {
-        console.error("Logout:", error);
-    }
-
-    messages = [];
-    chats = [];
-    currentChatId = null;
-    selectedFiles = [];
-    currentUser = null;
-    updateAccountDetails();
-    closeAccountMenu();
-
-    showApp(false);
-    setAuthMode("login");
+function renderAllMessages() { $("messages").innerHTML = ""; if (!messages.length) { $("messages").append($("welcome")); $("welcome").classList.remove("hidden"); } else { messages.forEach(renderMessage); } scrollMessages(); }
+function scrollMessages() { $("messages").scrollTop = $("messages").scrollHeight; }
+function showTyping(show) { $("typingIndicator").classList.toggle("hidden", !show); }
+function showView(viewId) {
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active-view", v.id === viewId));
+  document.querySelectorAll(".nav-item[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === viewId));
+  $("sidebar").classList.remove("sidebar-open");
 }
-
-async function initializeApp() {
-    await Promise.allSettled([
-        loadChats(),
-        loadMemory()
-    ]);
-
-    renderHistory();
-    showView("chat");
-
-    // Restore the most recently updated saved conversation after reload/login.
-    if (chats.length) {
-        await openChat(chats[0].id);
-    } else {
-        newChat();
-    }
-}
-
-function newChat() {
-    currentChatId = null;
-    messages = [];
-
-    if (messagesBox) messagesBox.innerHTML = "";
-    if (welcome) welcome.style.display = "";
-
-    clearAttachments();
-    renderHistory();
-    showView("chat");
-
-    input?.focus();
-}
-
 async function loadChats() {
-    try {
-        const data = await api("/api/chats");
-
-        chats = Array.isArray(data)
-            ? data
-            : (Array.isArray(data.chats) ? data.chats : []);
-
-        renderHistory();
-        renderLibrary();
-
-    } catch (error) {
-        console.error("Chat history:", error);
-    }
+  const data = await api("/api/chats"); const box = $("chatHistory"); box.innerHTML = "";
+  data.chats.forEach(chat => { const button = document.createElement("button"); button.className = "history-item" + (chat.id === currentChatId ? " selected" : ""); button.textContent = chat.title || "New chat"; button.title = chat.title; button.addEventListener("click", () => openChat(chat.id)); box.append(button); });
 }
-
-function renderHistory() {
-    if (!historyBox) return;
-
-    historyBox.innerHTML = "";
-
-    chats.forEach(chat => {
-        const item = document.createElement("button");
-        item.className = "history-item";
-        item.type = "button";
-        item.textContent = chat.title || "New chat";
-
-        if (String(chat.id) === String(currentChatId)) {
-            item.classList.add("active");
-        }
-
-        item.addEventListener("click", () => openChat(chat.id));
-
-        historyBox.appendChild(item);
-    });
+async function newChat() {
+  const data = await api("/api/chats", { method: "POST", body: "{}" }); currentChatId = data.chat.id; messages = []; pendingFiles = []; renderAllMessages(); renderAttachments(); await loadChats(); showView("chatView"); $("messageInput").focus();
 }
-
-function renderLibrary() {
-    const library = $("libraryItems");
-    if (!library) return;
-
-    library.innerHTML = "";
-
-    if (!chats.length) {
-        library.textContent = "No saved conversations yet.";
-        return;
-    }
-
-    chats.forEach(chat => {
-        const row = document.createElement("div");
-        row.className = "search-result";
-
-        const title = document.createElement("button");
-        title.className = "secondary";
-        title.type = "button";
-        title.textContent = chat.title || "New chat";
-
-        title.addEventListener("click", () => openChat(chat.id));
-
-        row.appendChild(title);
-        library.appendChild(row);
-    });
-}
-
 async function openChat(id) {
-    try {
-        const data = await api(`/api/chats/${encodeURIComponent(id)}`);
-
-        const chat = data.chat || data;
-
-        currentChatId = chat.id ?? id;
-        messages = Array.isArray(chat.messages)
-            ? chat.messages
-            : (Array.isArray(data.messages) ? data.messages : []);
-
-        if (messagesBox) messagesBox.innerHTML = "";
-        if (welcome) welcome.style.display = "none";
-
-        messages.forEach(message => {
-            addMessage(message.role, message.content);
-        });
-
-        renderHistory();
-        showView("chat");
-
-    } catch (error) {
-        alert(error.message);
+  try { const data = await api(`/api/chats/${id}`); currentChatId = id; messages = data.chat.messages || []; renderAllMessages(); await loadChats(); showView("chatView"); }
+  catch (e) { toast(e.message); }
+}
+function fileToDataURL(file) { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); }); }
+function renderAttachments() { const box = $("attachmentPreview"); box.innerHTML = ""; pendingFiles.forEach((file, index) => { const chip = document.createElement("span"); chip.className = "attachment-chip"; chip.textContent = `${file.name} `; const remove = document.createElement("button"); remove.textContent = "×"; remove.type = "button"; remove.addEventListener("click", () => { pendingFiles.splice(index, 1); renderAttachments(); }); chip.append(remove); box.append(chip); }); }
+async function sendMessage(textOverride = null) {
+  const text = (textOverride ?? $("messageInput").value).trim(); if (!text && !pendingFiles.length) return;
+  if (!currentChatId) { await newChat(); }
+  const userParts = []; if (text) userParts.push({ type: "text", text });
+  for (const file of pendingFiles) {
+    if (file.type.startsWith("image/")) userParts.push({ type: "image_url", image_url: { url: await fileToDataURL(file) } });
+    else {
+      const form = new FormData(); form.append("file", file);
+      const analyzed = await api("/api/files/analyze", { method: "POST", body: form });
+      userParts.push({ type: "text", text: `\n\n[File: ${analyzed.filename}]\n${analyzed.text}` });
     }
+  }
+  const userMessage = { role: "user", content: userParts.length === 1 && userParts[0].type === "text" ? userParts[0].text : userParts };
+  messages.push(userMessage); renderAllMessages(); $("messageInput").value = ""; pendingFiles = []; renderAttachments(); showTyping(true); $("sendButton").disabled = true;
+  try {
+    const data = await api("/api/chat", { method: "POST", body: JSON.stringify({ chat_id: currentChatId, messages }) });
+    currentChatId = data.chat_id; messages.push({ role: "assistant", content: data.reply }); renderAllMessages(); await loadChats();
+    // Remove base64 image data from the browser's in-memory history after this turn.
+    messages = messages.map((m, i) => i === messages.length - 2 && Array.isArray(m.content) ? { ...m, content: m.content.map(p => p.type === "image_url" ? { type: "text", text: "[Image attachment]" } : p) } : m);
+  } catch (e) { messages.pop(); renderAllMessages(); toast(e.message); }
+  finally { showTyping(false); $("sendButton").disabled = false; $("messageInput").focus(); }
+}
+async function loadMemory() { const data = await api("/api/memory"); $("memoryText").value = data.memory || ""; }
+async function initialize() {
+  try { const data = await api("/api/auth/me"); if (!data.user) { showAuth(); return; } user = data.user; showApp(); updateAccount(); await loadChats(); await loadMemory(); const list = await api("/api/chats"); if (list.chats.length) await openChat(list.chats[0].id); else await newChat(); }
+  catch (e) { showAuth(); }
 }
 
-async function deleteChat(id) {
-    try {
-        await api(`/api/chats/${encodeURIComponent(id)}`, {
-            method: "DELETE"
-        });
-
-        chats = chats.filter(
-            chat => String(chat.id) !== String(id)
-        );
-
-        if (String(currentChatId) === String(id)) {
-            newChat();
-        }
-
-        renderHistory();
-        renderLibrary();
-
-    } catch (error) {
-        alert(error.message);
-    }
-}
-
-function getMessageText(content) {
-    if (typeof content === "string") return content;
-    if (!Array.isArray(content)) return String(content ?? "");
-
-    return content
-        .filter(part => part && part.type === "text")
-        .map(part => part.text || "")
-        .join("\n");
-}
-
-function addMessage(role, content) {
-    if (!messagesBox) return;
-
-    const wrapper = document.createElement("div");
-    wrapper.className = role === "user"
-        ? "message user-message"
-        : "message assistant-message";
-
-    const text = document.createElement("div");
-    text.className = "message-content";
-    text.textContent = getMessageText(content);
-
-    wrapper.appendChild(text);
-
-    // Show a small indicator for multimodal messages without exposing data URLs.
-    if (Array.isArray(content) && content.some(part =>
-        part && (part.type === "image_url" || part.type === "input_image")
-    )) {
-        const imageNote = document.createElement("div");
-        imageNote.className = "attachment-note";
-        imageNote.textContent = "Image attachment";
-        wrapper.appendChild(imageNote);
-    }
-
-    messagesBox.appendChild(wrapper);
-    messagesBox.scrollTop = messagesBox.scrollHeight;
-}
-
-function fileToDataURL(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
-        reader.readAsDataURL(file);
-    });
-}
-
-function setLoading(loading) {
-    isLoading = loading;
-
-    if (send) send.disabled = loading;
-    if (input) input.disabled = loading;
-
-    if (send) {
-        send.textContent = loading ? "…" : "↑";
-    }
-}
-
-async function sendMessage() {
-    const text = input?.value.trim() || "";
-    const files = [...selectedFiles];
-
-    if ((!text && files.length === 0) || isLoading) return;
-
-    const documentExtensions = ["txt", "pdf", "docx"];
-    const imageExtensions = ["png", "jpg", "jpeg", "webp"];
-    const unsupported = files.find(file => {
-        const extension = file.name.split(".").pop().toLowerCase();
-        return !documentExtensions.includes(extension) &&
-            !imageExtensions.includes(extension);
-    });
-
-    if (unsupported) {
-        addMessage("assistant",
-            `Unsupported file: ${unsupported.name}. Supported formats: TXT, PDF, DOCX, PNG, JPG, JPEG and WEBP.`);
-        return;
-    }
-
-    setLoading(true);
-
-    try {
-        let finalText = text || (files.some(file =>
-            imageExtensions.includes(file.name.split(".").pop().toLowerCase())
-        ) ? "Please analyze the attached image(s)." : "Please analyze the attached document(s).");
-
-        const imageParts = [];
-
-        for (const file of files) {
-            const extension = file.name.split(".").pop().toLowerCase();
-
-            if (documentExtensions.includes(extension)) {
-                const form = new FormData();
-                form.append("file", file);
-                form.append("question", text || "Summarize this document.");
-
-                const result = await fetch("/api/files/analyze", {
-                    method: "POST",
-                    credentials: "same-origin",
-                    body: form
-                });
-
-                const data = await result.json().catch(() => ({}));
-
-                if (!result.ok) {
-                    throw new Error(data.error || `${file.name}: document analysis failed.`);
-                }
-
-                const analysis = data.answer || data.result || data.analysis;
-                if (!analysis) {
-                    throw new Error(`${file.name}: the document analyzer returned no answer.`);
-                }
-
-                finalText += `\n\nDocument: ${file.name}\nAnalysis:\n${analysis}`;
-                continue;
-            }
-
-            // Images must NOT be sent to /api/files/analyze.
-            if (!file.type.startsWith("image/")) {
-                throw new Error(`${file.name}: this file is not a supported image.`);
-            }
-
-            if (file.size > 5 * 1024 * 1024) {
-                throw new Error(`${file.name}: images must be 5 MB or smaller.`);
-            }
-
-            const dataURL = await fileToDataURL(file);
-            imageParts.push({
-                type: "image_url",
-                image_url: { url: dataURL }
-            });
-        }
-
-        const userContent = imageParts.length
-            ? [{ type: "text", text: finalText }, ...imageParts]
-            : finalText;
-
-        messages.push({
-            role: "user",
-            content: userContent
-        });
-
-        addMessage("user", userContent);
-
-        if (welcome) welcome.style.display = "none";
-        if (input) input.value = "";
-        clearAttachments();
-
-        const response = await api("/api/chat", {
-            method: "POST",
-            body: JSON.stringify({
-                messages: messages.slice(-30),
-                chat_id: currentChatId
-            })
-        });
-
-        const reply = response.reply || response.answer;
-        if (!reply) {
-            throw new Error("JARVIS returned an empty response.");
-        }
-
-        if (response.chat_id) currentChatId = response.chat_id;
-
-        messages.push({
-            role: "assistant",
-            content: reply
-        });
-
-        addMessage("assistant", reply);
-        loadChats();
-
-    } catch (error) {
-        addMessage("assistant", `Error: ${error.message}`);
-    } finally {
-        setLoading(false);
-        input?.focus();
-    }
-}
-
-function showView(view) {
-    const allowedViews = [
-        "chat", "images", "library",
-        "plugins", "memory", "more"
-    ];
-
-    if (!allowedViews.includes(view)) return;
-
-    currentView = view;
-
-    document.querySelectorAll(".view").forEach(element => {
-        element.style.display = "none";
-        element.classList.remove("active");
-    });
-
-    const target = $(`${view}View`);
-
-    if (target) {
-        target.style.display = "";
-        target.classList.add("active");
-    }
-
-    document.querySelectorAll(".nav-item").forEach(item => {
-        item.classList.toggle("active", item.dataset.view === view);
-    });
-
-    const titles = {
-        chat: "JARVIS Assistant",
-        images: "Image Search",
-        library: "Library",
-        plugins: "JARVIS Tools",
-        memory: "JARVIS Memory",
-        more: "More"
-    };
-
-    const title = $("topTitle");
-    if (title) title.textContent = titles[view];
-
-    const composer = $("composerSection");
-
-    if (composer) {
-        composer.style.display = view === "chat" ? "" : "none";
-    }
-
-    closeMobileMenu();
-}
-
-async function loadMemory() {
-    try {
-        const data = await api("/api/memory");
-
-        const memory = $("memoryText");
-        if (memory) memory.value = data.memory || "";
-
-    } catch (error) {
-        console.error("Memory load:", error);
-        showStatus("memoryStatus", error.message);
-    }
-}
-
-async function saveMemory() {
-    const memory = $("memoryText")?.value || "";
-
-    try {
-        await api("/api/memory", {
-            method: "PUT",
-            body: JSON.stringify({ memory })
-        });
-
-        showStatus("memoryStatus", "Memory saved successfully.", true);
-
-    } catch (error) {
-        showStatus("memoryStatus", error.message);
-    }
-}
-
-async function searchImages(query, page = 1) {
-    query = query.trim();
-
-    if (!query) {
-        showStatus("imageNotice", "Enter an image search query.");
-        return;
-    }
-
-    imageQuery = query;
-    imagePage = page;
-
-    const results = $("imageResults");
-    if (!results) return;
-
-    results.textContent = "Searching images...";
-    showStatus("imageNotice", "");
-
-    try {
-        const data = await api(
-            `/api/images/search?q=${encodeURIComponent(query)}&page=${page}`
-        );
-
-        const images = data.images || [];
-        hasMoreImages = Boolean(data.has_more);
-
-        results.innerHTML = "";
-
-        images.forEach(image => {
-            const url = image.url || image.thumbnail;
-
-            if (!url) return;
-
-            const card = document.createElement("div");
-            card.className = "image-card";
-
-            const img = document.createElement("img");
-            img.src = url;
-            img.alt = image.title || query;
-            img.loading = "lazy";
-
-            img.onerror = () => {
-                img.style.display = "none";
-            };
-
-            const caption = document.createElement("p");
-            caption.textContent = image.title || "Image";
-
-            card.append(img, caption);
-            results.appendChild(card);
-        });
-
-        if (!results.children.length) {
-            results.textContent = "No images found.";
-        }
-
-        const label = $("imagePageLabel");
-        if (label) label.textContent = `Page ${page}`;
-
-        const previous = $("previousImages");
-        const next = $("nextImages");
-
-        if (previous) previous.disabled = page <= 1;
-        if (next) next.disabled = !hasMoreImages;
-
-    } catch (error) {
-        results.textContent = error.message;
-    }
-}
-
-function previousImagePage() {
-    if (imagePage > 1) {
-        searchImages(imageQuery, imagePage - 1);
-    }
-}
-
-function nextImagePage() {
-    if (hasMoreImages) {
-        searchImages(imageQuery, imagePage + 1);
-    }
-}
-
-function renderAttachments() {
-    const preview = $("attachmentPreview");
-    if (!preview) return;
-
-    preview.innerHTML = "";
-
-    selectedFiles.forEach((file, index) => {
-        const chip = document.createElement("div");
-        chip.className = "attachment-chip";
-
-        const name = document.createElement("span");
-        name.textContent = file.name;
-
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "×";
-        remove.setAttribute("aria-label", `Remove ${file.name}`);
-
-        remove.addEventListener("click", () => {
-            selectedFiles.splice(index, 1);
-            renderAttachments();
-        });
-
-        chip.append(name, remove);
-        preview.appendChild(chip);
-    });
-}
-
-function addAttachments(event) {
-    const files = Array.from(event.target.files || []);
-
-    for (const file of files) {
-        if (file.size > 10 * 1024 * 1024) {
-            alert(`${file.name} is larger than 10 MB.`);
-            continue;
-        }
-
-        if (selectedFiles.length >= 5) {
-            alert("Maximum 5 files allowed.");
-            break;
-        }
-
-        if (selectedFiles.some(existing => (
-            existing.name === file.name &&
-            existing.size === file.size
-        ))) {
-            continue;
-        }
-
-        selectedFiles.push(file);
-    }
-
-    renderAttachments();
-    event.target.value = "";
-}
-
-function clearAttachments() {
-    selectedFiles = [];
-    renderAttachments();
-}
-
-async function performWebSearch(query) {
-    const results = $("webResults");
-    if (!results) return;
-
-    query = query.trim();
-
-    if (!query) {
-        results.textContent = "Enter something to search.";
-        return;
-    }
-
-    results.textContent = "Searching the web...";
-
-    try {
-        const data = await api(
-            `/api/search?q=${encodeURIComponent(query)}`
-        );
-
-        const items = data.results || [];
-
-        results.innerHTML = "";
-
-        items.forEach(item => {
-            if (!item.url) return;
-
-            const card = document.createElement("div");
-            card.className = "search-result";
-
-            const link = document.createElement("a");
-            link.href = item.url;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            link.textContent = item.title || item.url;
-
-            const description = document.createElement("p");
-            description.textContent = item.snippet || "";
-
-            card.append(link, description);
-            results.appendChild(card);
-        });
-
-        if (!results.children.length) {
-            results.textContent = "No results found.";
-        }
-
-    } catch (error) {
-        results.textContent = error.message;
-    }
-}
-
-function startVoiceInput() {
-    const SpeechRecognition =
-        window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-        alert("Voice input is not supported in this browser.");
-        return;
-    }
-
-    const recognition = new SpeechRecognition();
-
-    recognition.lang = "en-IN";
-    recognition.interimResults = true;
-    recognition.continuous = false;
-
-    showStatus("voiceStatus", "Listening...");
-
-    recognition.onresult = event => {
-        let transcript = "";
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-            transcript += event.results[i][0].transcript;
-        }
-
-        if (input) input.value = transcript;
-    };
-
-    recognition.onerror = event => {
-        showStatus("voiceStatus", `Voice error: ${event.error}`);
-    };
-
-    recognition.onend = () => {
-        showStatus("voiceStatus", "Voice input finished.", true);
-    };
-
-    try {
-        recognition.start();
-    } catch (error) {
-        showStatus("voiceStatus", error.message);
-    }
-}
-
-function speak(text) {
-    if (!("speechSynthesis" in window)) {
-        showStatus("voiceStatus", "Speech is not supported in this browser.");
-        return;
-    }
-
-    window.speechSynthesis.cancel();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "en-IN";
-
-    window.speechSynthesis.speak(utterance);
-}
-
-function toggleTheme() {
-    document.body.classList.toggle("light");
-
-    const theme = document.body.classList.contains("light")
-        ? "light"
-        : "dark";
-
-    localStorage.setItem("jarvis-theme", theme);
-}
-
-function restoreTheme() {
-    if (localStorage.getItem("jarvis-theme") === "light") {
-        document.body.classList.add("light");
-    }
-}
-
-function openMobileMenu() {
-    $("sidebar")?.classList.add("open");
-    $("mobileOverlay")?.classList.add("active");
-}
-
-function closeMobileMenu() {
-    $("sidebar")?.classList.remove("open");
-    $("mobileOverlay")?.classList.remove("active");
-}
-
-async function analyzeDocument() {
-    const file = $("documentFile")?.files?.[0];
-    const question = $("fileQuestion")?.value.trim()
-        || "Summarize this document.";
-
-    if (!file) {
-        showStatus("fileStatus", "Please select a document.");
-        return;
-    }
-
-    const extension = file.name.split(".").pop().toLowerCase();
-
-    if (!["txt", "pdf", "docx"].includes(extension)) {
-        showStatus("fileStatus", "Only TXT, PDF and DOCX are supported.");
-        return;
-    }
-
-    const form = new FormData();
-    form.append("file", file);
-    form.append("question", question);
-
-    showStatus("fileStatus", "Analyzing document...");
-
-    try {
-        const result = await fetch("/api/files/analyze", {
-            method: "POST",
-            credentials: "same-origin",
-            body: form
-        });
-
-        const data = await result.json().catch(() => ({}));
-
-        if (!result.ok) {
-            throw new Error(data.error || "Document analysis failed.");
-        }
-
-        const answer = data.answer || data.result || data.analysis;
-
-        if (!answer) {
-            throw new Error("No analysis was returned.");
-        }
-
-        showStatus("fileStatus", answer, true);
-
-    } catch (error) {
-        showStatus("fileStatus", error.message);
-    }
-}
-
-async function clearAllChats() {
-    if (!confirm("Delete all your conversations? This cannot be undone.")) {
-        return;
-    }
-
-    try {
-        for (const chat of [...chats]) {
-            await api(`/api/chats/${encodeURIComponent(chat.id)}`, {
-                method: "DELETE"
-            });
-        }
-
-        chats = [];
-        newChat();
-        renderHistory();
-        renderLibrary();
-
-        alert("Chat history cleared.");
-
-    } catch (error) {
-        alert(`Could not clear all chats: ${error.message}`);
-        await loadChats();
-    }
-}
-
-async function checkHealth() {
-    const result = $("healthResult");
-    if (!result) return;
-
-    result.textContent = "Checking...";
-
-    try {
-        const data = await api("/api/health");
-
-        result.textContent = data.status
-            ? `Status: ${data.status}`
-            : "JARVIS server is responding.";
-
-    } catch (error) {
-        result.textContent = `Server error: ${error.message}`;
-    }
-}
-
-function editDisplayName() {
-    alert("Display-name editing is not available in the current backend.");
-}
-
-function updateAccountDetails() {
-    const name = currentUser?.name || "JARVIS User";
-    const email = currentUser?.email || "Personal workspace";
-    const initial = name.trim().charAt(0).toUpperCase() || "J";
-
-    ["profileName", "menuProfileName"].forEach(id => {
-        const element = $(id);
-        if (element) element.textContent = name;
-    });
-    ["profileEmail", "menuProfileEmail"].forEach(id => {
-        const element = $(id);
-        if (element) element.textContent = email;
-    });
-    const avatar = $("profileAvatar");
-    if (avatar) avatar.textContent = initial;
-    const summary = $("profileSummary");
-    if (summary) summary.textContent = `${name} · ${email}`;
-}
-
-function toggleAccountMenu() {
-    const menu = $("accountMenu");
-    const button = $("profileButton");
-    if (!menu || !button) return;
-    const opening = menu.hidden;
-    menu.hidden = !opening;
-    button.setAttribute("aria-expanded", String(opening));
-}
-
-function closeAccountMenu() {
-    const menu = $("accountMenu");
-    const button = $("profileButton");
-    if (menu) menu.hidden = true;
-    if (button) button.setAttribute("aria-expanded", "false");
-}
-
-async function handleAccountAction(action) {
-    closeAccountMenu();
-
-    if (action === "logout") {
-        await logout();
-        return;
-    }
-    if (action === "personalization") {
-        showView("memory");
-        return;
-    }
-    if (action === "settings") {
-        showView("more");
-        return;
-    }
-    if (action === "profile") {
-        const currentName = currentUser?.name || "";
-        const newName = prompt("Enter your display name:", currentName);
-        if (newName === null) return;
-        const cleanName = newName.trim();
-        if (cleanName.length < 2 || cleanName.length > 60) {
-            alert("Name must be between 2 and 60 characters.");
-            return;
-        }
-        try {
-            const data = await api("/api/profile", {
-                method: "PUT",
-                body: JSON.stringify({ name: cleanName })
-            });
-            currentUser = data.user || { ...currentUser, name: cleanName };
-            updateAccountDetails();
-            alert("Profile updated.");
-        } catch (error) {
-            alert(error.message);
-        }
-        return;
-    }
-    if (action === "upgrade") {
-        alert("Upgrade plans are not configured yet. Your current account remains on the free plan.");
-        return;
-    }
-    if (action === "help") {
-        alert("JARVIS AI Help\n\nUse New chat to start a conversation. Your recent chats are saved to your account and restored after you sign in again. For technical support, contact the website owner.");
-    }
-}
-
-function setupEvents() {
-    $("authForm")?.addEventListener("submit", submitAuth);
-
-    $("loginTab")?.addEventListener("click", () => setAuthMode("login"));
-    $("registerTab")?.addEventListener("click", () => setAuthMode("register"));
-
-    $("logoutButton")?.addEventListener("click", logout);
-    $("profileButton")?.addEventListener("click", toggleAccountMenu);
-    document.querySelectorAll("[data-account-action]").forEach(item => {
-        item.addEventListener("click", () => handleAccountAction(item.dataset.accountAction));
-    });
-    document.addEventListener("click", event => {
-        if (!event.target.closest(".account-area")) closeAccountMenu();
-    });
-    document.addEventListener("keydown", event => {
-        if (event.key === "Escape") closeAccountMenu();
-    });
-
-    // Correct HTML ID: newChat
-    $("newChat")?.addEventListener("click", newChat);
-
-    send?.addEventListener("click", sendMessage);
-
-    input?.addEventListener("keydown", event => {
-        if (event.key === "Enter" && !event.shiftKey) {
-            event.preventDefault();
-            sendMessage();
-        }
-    });
-
-    $("saveMemory")?.addEventListener("click", saveMemory);
-    $("loadMemory")?.addEventListener("click", loadMemory);
-
-    $("searchImages")?.addEventListener("click", () => {
-        searchImages($("imagePrompt")?.value || "", 1);
-    });
-
-    $("imagePrompt")?.addEventListener("keydown", event => {
-        if (event.key === "Enter") {
-            searchImages(event.target.value, 1);
-        }
-    });
-
-    $("previousImages")?.addEventListener("click", previousImagePage);
-    $("nextImages")?.addEventListener("click", nextImagePage);
-
-    $("attachButton")?.addEventListener("click", () => {
-        $("fileInput")?.click();
-    });
-
-    $("fileInput")?.addEventListener("change", addAttachments);
-
-    $("micButton")?.addEventListener("click", startVoiceInput);
-
-    // Correct HTML ID: themeButton
-    $("themeButton")?.addEventListener("click", toggleTheme);
-    $("moreTheme")?.addEventListener("click", toggleTheme);
-
-    $("webSearchButton")?.addEventListener("click", () => {
-        performWebSearch($("webQuery")?.value || "");
-    });
-
-    $("webQuery")?.addEventListener("keydown", event => {
-        if (event.key === "Enter") {
-            performWebSearch(event.target.value);
-        }
-    });
-
-    $("openImageSearch")?.addEventListener("click", () => {
-        showView("images");
-    });
-
-    $("analyzeFile")?.addEventListener("click", analyzeDocument);
-
-    $("voiceTest")?.addEventListener("click", () => {
-        speak("Hello. JARVIS voice system is ready.");
-    });
-
-    $("menuButton")?.addEventListener("click", openMobileMenu);
-    $("closeSide")?.addEventListener("click", closeMobileMenu);
-    $("mobileOverlay")?.addEventListener("click", closeMobileMenu);
-
-    $("clearChats")?.addEventListener("click", clearAllChats);
-    $("checkHealth")?.addEventListener("click", checkHealth);
-    $("editProfile")?.addEventListener("click", editDisplayName);
-
-    $("pinInfo")?.addEventListener("click", () => {
-        alert("Chat pinning is not available in the current backend.");
-    });
-
-    $("addProject")?.addEventListener("click", () => {
-        alert("Project creation is not available in the current backend.");
-    });
-
-    document.querySelectorAll(".nav-item[data-view]").forEach(item => {
-        item.addEventListener("click", () => {
-            showView(item.dataset.view);
-        });
-    });
-
-    document.querySelectorAll("[data-prompt]").forEach(item => {
-        item.addEventListener("click", () => {
-            if (!input) return;
-
-            input.value = item.dataset.prompt;
-            sendMessage();
-        });
-    });
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-    restoreTheme();
-    setupEvents();
-    setAuthMode("login");
-    showApp(false);
-    checkLogin();
-});
+$("loginTab").addEventListener("click", () => setAuthMode("login"));
+$("registerTab").addEventListener("click", () => setAuthMode("register"));
+$("authForm").addEventListener("submit", async e => { e.preventDefault(); $("authError").textContent = ""; const payload = { email: $("authEmail").value, password: $("authPassword").value }; if (authMode === "register") payload.name = $("authName").value; try { const data = await api(authMode === "login" ? "/api/auth/login" : "/api/auth/register", { method: "POST", body: JSON.stringify(payload) }); user = data.user; showApp(); updateAccount(); await loadChats(); await loadMemory(); const list = await api("/api/chats"); if (list.chats.length) await openChat(list.chats[0].id); else await newChat(); } catch (err) { $("authError").textContent = err.message; } });
+$("newChat").addEventListener("click", () => newChat().catch(e => toast(e.message)));
+$("chatForm").addEventListener("submit", e => { e.preventDefault(); sendMessage().catch(e => toast(e.message)); });
+$("messageInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("chatForm").requestSubmit(); } });
+$("attachButton").addEventListener("click", () => $("fileInput").click());
+$("fileInput").addEventListener("change", e => { const incoming = Array.from(e.target.files || []); for (const file of incoming) { if (file.size > 8 * 1024 * 1024) { toast(`${file.name} is larger than 8 MB.`); continue; } if (pendingFiles.length >= 5) { toast("You can attach up to 5 files per message."); break; } pendingFiles.push(file); } renderAttachments(); e.target.value = ""; });
+
+document.querySelectorAll(".nav-item[data-view]").forEach(button => button.addEventListener("click", () => { showView(button.dataset.view); if (button.dataset.view === "memoryView") loadMemory().catch(e => toast(e.message)); }));
+document.querySelectorAll("[data-prompt]").forEach(button => button.addEventListener("click", () => sendMessage(button.dataset.prompt).catch(e => toast(e.message))));
+$("saveMemory").addEventListener("click", async () => { try { await api("/api/memory", { method: "PUT", body: JSON.stringify({ memory: $("memoryText").value }) }); $("memoryStatus").textContent = "Saved."; toast("Memory saved."); } catch (e) { toast(e.message); } });
+$("accountButton").addEventListener("click", () => $("accountMenu").classList.toggle("hidden"));
+document.addEventListener("click", e => { if (!e.target.closest(".account-wrap")) $("accountMenu").classList.add("hidden"); });
+$("logoutButton").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST", body: "{}" }); } finally { user = null; currentChatId = null; messages = []; showAuth(); } });
+$("editProfile").addEventListener("click", async () => { const name = prompt("Enter your display name:", user.name); if (!name || !name.trim()) return; try { const data = await api("/api/profile", { method: "PUT", body: JSON.stringify({ name }) }); user = data.user; updateAccount(); toast("Profile updated."); } catch (e) { toast(e.message); } });
+$("themeButton").addEventListener("click", () => { document.body.classList.toggle("light-theme"); localStorage.setItem("jarvis-theme", document.body.classList.contains("light-theme") ? "light" : "dark"); });
+$("openSidebar").addEventListener("click", () => $("sidebar").classList.add("sidebar-open")); $("closeSidebar").addEventListener("click", () => $("sidebar").classList.remove("sidebar-open"));
+
+$("imageSearchForm").addEventListener("submit", async e => { e.preventDefault(); imageQuery = $("imageQuery").value.trim(); imagePage = 1; $("imageResults").innerHTML = ""; await searchImages(false); });
+async function searchImages(append) { if (!imageQuery) return; $("imageStatus").textContent = "Searching..."; $("loadMoreImages").classList.add("hidden"); try { const data = await api(`/api/images/search?q=${encodeURIComponent(imageQuery)}&page=${imagePage}`); data.images.forEach(image => { const card = document.createElement("article"); card.className = "image-card"; const link = document.createElement("a"); link.href = image.source || image.url; link.target = "_blank"; link.rel = "noopener noreferrer"; const img = document.createElement("img"); img.loading = "lazy"; img.src = image.thumbnail || image.url; img.alt = image.title || "Image result"; img.onerror = () => img.classList.add("image-failed"); link.append(img); const meta = document.createElement("div"); meta.className = "image-meta"; const title = document.createElement("b"); title.textContent = image.title || "Untitled"; const credit = document.createElement("small"); credit.textContent = `${image.creator || "Creator unknown"} · ${image.license || "License details"}`; meta.append(title, credit); card.append(link, meta); $("imageResults").append(card); }); $("imageStatus").textContent = `${data.images.length} results · ${data.provider}`; if (data.has_more && data.images.length) $("loadMoreImages").classList.remove("hidden"); } catch (e) { $("imageStatus").textContent = e.message; } }
+$("loadMoreImages").addEventListener("click", () => { imagePage++; searchImages(true); });
+
+$("webSearchForm").addEventListener("submit", async e => { e.preventDefault(); const q = $("webQuery").value.trim(); $("webStatus").textContent = "Searching..."; $("webResults").innerHTML = ""; try { const data = await api(`/api/search?q=${encodeURIComponent(q)}`); data.results.forEach(item => { const card = document.createElement("article"); card.className = "web-result"; const a = document.createElement("a"); a.href = item.url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = item.title; const p = document.createElement("p"); p.textContent = item.snippet; const url = document.createElement("small"); url.textContent = item.url; card.append(a, p, url); $("webResults").append(card); }); $("webStatus").textContent = `${data.results.length} results found.`; } catch (err) { $("webStatus").textContent = err.message; } });
+
+$("analyzeFileButton").addEventListener("click", async () => { const file = $("documentInput").files[0]; if (!file) { toast("Choose a document first."); return; } const form = new FormData(); form.append("file", file); $("fileStatus").textContent = "Analyzing..."; try { const data = await api("/api/files/analyze", { method: "POST", body: form }); $("fileOutput").textContent = data.text; $("fileOutput").classList.remove("hidden"); $("fileStatus").textContent = `Extracted text from ${data.filename}`; } catch (e) { $("fileStatus").textContent = e.message; } });
+
+$("voiceButton").addEventListener("click", () => { const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition; if (!SpeechRecognition) { toast("Voice input is not supported in this browser."); return; } const recognition = new SpeechRecognition(); recognition.lang = "en-IN"; recognition.interimResults = false; recognition.onresult = e => { $("messageInput").value = `${$("messageInput").value} ${e.results[0][0].transcript}`.trim(); }; recognition.onerror = () => toast("Voice input failed. Check microphone permission."); recognition.start(); });
+
+if (localStorage.getItem("jarvis-theme") === "light") document.body.classList.add("light-theme");
+setAuthMode("login"); initialize();
