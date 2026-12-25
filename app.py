@@ -184,6 +184,30 @@ class Chat(db.Model):
 
 Index("ix_chats_user_updated", Chat.user_id, Chat.updated_at)
 
+
+class LoginActivity(db.Model):
+    __tablename__ = "login_activity"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
+    name = db.Column(db.String(80), nullable=False)
+    email = db.Column(db.String(160), nullable=False, index=True)
+    event = db.Column(db.String(24), nullable=False, default="login")
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+        index=True
+    )
+
+
+OWNER_EMAIL = "swastik292013@gmail.com"
+
+
+def is_owner(user=None):
+    user = user or current_user()
+    return bool(user and user.email.lower() == OWNER_EMAIL)
+
 with app.app_context():
     db.create_all()
 
@@ -247,9 +271,13 @@ def safe_ai_response(messages, user_memory=""):
         if "OPENROUTER_VISION_MODEL" in str(error):
             raise RuntimeError(str(error)) from error
 
+        detail = str(error).strip()
+        if len(detail) > 500:
+            detail = detail[:500]
         raise RuntimeError(
-            "AI service is temporarily unavailable. "
-            "Please check your OpenRouter configuration and try again."
+            "AI provider failed after trying the available model fallbacks. "
+            "Check the OpenRouter API key and model availability. "
+            + ("Details: " + detail if detail else "")
         ) from error
 
     if not isinstance(result, dict):
@@ -541,6 +569,14 @@ def register():
             409
         )
 
+    # The reserved owner identity cannot be claimed through public sign-up.
+    # The existing owner account (if already present in the database) remains usable.
+    if email == OWNER_EMAIL:
+        return json_error(
+            "The owner account must already exist. Public registration is disabled for this address.",
+            403
+        )
+
     try:
         user = User(
             name=name,
@@ -549,6 +585,13 @@ def register():
         )
 
         db.session.add(user)
+        db.session.flush()
+        db.session.add(LoginActivity(
+            user_id=user.id,
+            name=user.name,
+            email=user.email,
+            event="register"
+        ))
         db.session.commit()
 
         session.clear()
@@ -593,6 +636,18 @@ def login():
             401
         )
 
+    try:
+        db.session.add(LoginActivity(
+            user_id=user.id,
+            name=user.name,
+            email=user.email,
+            event="login"
+        ))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Could not record login activity")
+
     session.clear()
     session["user_id"] = user.id
     session.permanent = True
@@ -628,6 +683,45 @@ def logout():
     return jsonify({
         "success": True,
         "message": "Logged out successfully."
+    })
+
+
+# =========================================================
+# OWNER ACCESS - LOGIN AUDIT (NO PASSWORDS ARE STORED OR SHOWN)
+# =========================================================
+
+@app.route("/api/owner/activity", methods=["GET"])
+@login_required
+def owner_activity():
+    user = current_user()
+    if not is_owner(user):
+        return json_error("Owner access only.", 403)
+
+    try:
+        limit = min(max(int(request.args.get("limit", 200)), 1), 1000)
+    except (TypeError, ValueError):
+        limit = 200
+
+    records = LoginActivity.query.order_by(
+        LoginActivity.created_at.desc()
+    ).limit(limit).all()
+
+    users = User.query.order_by(User.created_at.desc()).all()
+    return jsonify({
+        "success": True,
+        "users": [{
+            "id": item.id,
+            "name": item.name,
+            "email": item.email,
+            "created_at": item.created_at.isoformat() if item.created_at else None
+        } for item in users],
+        "activity": [{
+            "id": item.id,
+            "name": item.name,
+            "email": item.email,
+            "event": item.event,
+            "created_at": item.created_at.isoformat() if item.created_at else None
+        } for item in records]
     })
 
 
@@ -967,105 +1061,113 @@ def get_openverse_token():
     return _openverse_token
 
 
+def search_wikimedia_images(query, page=1):
+    """Public fallback image search using Wikimedia Commons API."""
+    response = requests.get(
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": query,
+            "gsrnamespace": 6,
+            "gsrlimit": 20,
+            "gsroffset": (page - 1) * 20,
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata",
+            "iiurlwidth": 640
+        },
+        headers={"User-Agent": "JARVIS-AI/1.0 (image search)"},
+        timeout=25
+    )
+    response.raise_for_status()
+    payload = response.json()
+    pages = (payload.get("query") or {}).get("pages") or {}
+    results = []
+
+    for item in pages.values():
+        info_list = item.get("imageinfo") or []
+        if not info_list:
+            continue
+        info = info_list[0]
+        meta = info.get("extmetadata") or {}
+        results.append({
+            "title": re.sub(r"^File:", "", item.get("title", "Image")),
+            "url": info.get("url"),
+            "thumbnail": info.get("thumburl") or info.get("url"),
+            "source": info.get("descriptionurl"),
+            "creator": (meta.get("Artist") or {}).get("value", "Unknown creator"),
+            "license": (meta.get("LicenseShortName") or {}).get("value", "See source"),
+            "license_url": (meta.get("LicenseUrl") or {}).get("value", ""),
+            "attribution": (meta.get("Credit") or {}).get("value", "")
+        })
+
+    return results, bool((payload.get("continue") or {}).get("gsroffset"))
+
+
 @app.route("/api/images/search", methods=["GET"])
 @limiter.limit("20 per minute")
 def image_search():
     query = (request.args.get("q") or "").strip()
-
     try:
         page = max(1, int(request.args.get("page", 1)))
     except (TypeError, ValueError):
         page = 1
 
     if not query or len(query) > 180:
-        return json_error(
-            "Enter a valid image search query."
-        )
-
+        return json_error("Enter a valid image search query.")
     if page > 100:
         return json_error("Page limit reached.")
 
+    errors = []
+    # First try Openverse. If token setup/provider fails, continue to Commons.
     try:
-        headers = {
-            "User-Agent": "JARVIS-AI/1.0"
-        }
-
-        token = get_openverse_token()
-
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
+        headers = {"User-Agent": "JARVIS-AI/1.0"}
+        try:
+            token = get_openverse_token()
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+        except requests.RequestException as token_error:
+            app.logger.warning("Openverse token unavailable; trying public search: %s", token_error)
 
         response = requests.get(
             "https://api.openverse.org/v1/images/",
-            params={
-                "q": query,
-                "page": page,
-                "page_size": 20,
-                "mature": "false"
-            },
+            params={"q": query, "page": page, "page_size": 20, "mature": "false"},
             headers=headers,
-            timeout=25
+            timeout=20
         )
-
         response.raise_for_status()
-
         payload = response.json()
         results = []
-
         for item in payload.get("results", []):
             image_url = item.get("url")
-            thumbnail = item.get("thumbnail") or image_url
-
             if not image_url:
                 continue
-
             results.append({
                 "title": item.get("title") or "Untitled image",
                 "url": image_url,
-                "thumbnail": thumbnail,
+                "thumbnail": item.get("thumbnail") or image_url,
                 "source": item.get("foreign_landing_url"),
                 "creator": item.get("creator") or "Unknown creator",
                 "license": item.get("license") or "See source",
                 "license_url": item.get("license_url") or "",
                 "attribution": item.get("attribution") or ""
             })
+        if results:
+            page_count = payload.get("page_count")
+            has_more = page < page_count if isinstance(page_count, int) else bool(payload.get("result_count", 0) > page * 20)
+            return jsonify({"success": True, "query": query, "images": results, "page": page, "total": payload.get("result_count", len(results)), "has_more": has_more, "provider": "Openverse"})
+        errors.append("Openverse returned no results")
+    except (requests.RequestException, ValueError, TypeError) as error:
+        errors.append(str(error))
+        app.logger.warning("Openverse image search failed; falling back to Wikimedia: %s", error)
 
-        page_count = payload.get("page_count")
-
-        if isinstance(page_count, int):
-            has_more = page < page_count
-        else:
-            total = payload.get("result_count", 0)
-            has_more = total > page * 20
-
-        return jsonify({
-            "success": True,
-            "query": query,
-            "images": results,
-            "page": page,
-            "total": payload.get("result_count", 0),
-            "has_more": has_more
-        })
-
-    except requests.RequestException as error:
-        app.logger.exception(
-            "Openverse request failed: %s",
-            error
-        )
-
-        return json_error(
-            "Image provider is temporarily unavailable. "
-            "Please try again later.",
-            502
-        )
-
-    except (ValueError, TypeError):
-        app.logger.exception("Invalid Openverse response")
-
-        return json_error(
-            "Image search returned an invalid response.",
-            502
-        )
+    try:
+        results, has_more = search_wikimedia_images(query, page)
+        return jsonify({"success": True, "query": query, "images": results, "page": page, "total": None, "has_more": has_more, "provider": "Wikimedia Commons"})
+    except (requests.RequestException, ValueError, TypeError) as error:
+        app.logger.exception("Wikimedia image search failed")
+        return json_error("Image search providers are temporarily unavailable. Please try again later.", 502)
 
 
 # =========================================================

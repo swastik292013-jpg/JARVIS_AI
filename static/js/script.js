@@ -507,7 +507,7 @@ async function sendMessage() {
 function showView(view) {
     const allowedViews = [
         "chat", "images", "library",
-        "plugins", "memory", "more"
+        "plugins", "memory", "more", "owner"
     ];
 
     if (!allowedViews.includes(view)) return;
@@ -608,7 +608,7 @@ async function searchImages(query, page = 1) {
         results.innerHTML = "";
 
         images.forEach(image => {
-            const url = image.url || image.thumbnail;
+            const url = image.thumbnail || image.url;
 
             if (!url) return;
 
@@ -951,6 +951,8 @@ function editDisplayName() {
 }
 
 function updateAccountDetails() {
+    const ownerButton = $("ownerAccessButton");
+    if (ownerButton) ownerButton.hidden = (currentUser?.email || "").toLowerCase() !== "swastik292013@gmail.com";
     const name = currentUser?.name || "JARVIS User";
     const email = currentUser?.email || "Personal workspace";
     const initial = name.trim().charAt(0).toUpperCase() || "J";
@@ -1000,6 +1002,14 @@ async function handleAccountAction(action) {
         showView("more");
         return;
     }
+    if (action === "owner") {
+        if ((currentUser?.email || "").toLowerCase() !== "swastik292013@gmail.com") return;
+        closeAccountMenu();
+        showView("owner");
+        loadOwnerActivity();
+        return;
+    }
+
     if (action === "profile") {
         const currentName = currentUser?.name || "";
         const newName = prompt("Enter your display name:", currentName);
@@ -1062,6 +1072,7 @@ function setupEvents() {
     });
 
     $("saveMemory")?.addEventListener("click", saveMemory);
+    $("refreshOwnerActivity")?.addEventListener("click", loadOwnerActivity);
     $("loadMemory")?.addEventListener("click", loadMemory);
 
     $("searchImages")?.addEventListener("click", () => {
@@ -1139,6 +1150,44 @@ function setupEvents() {
             sendMessage();
         });
     });
+}
+
+
+async function loadOwnerActivity() {
+    const usersBox = $("ownerUsers");
+    const activityBox = $("ownerActivity");
+    if (usersBox) usersBox.textContent = "Loading...";
+    if (activityBox) activityBox.textContent = "Loading...";
+    try {
+        const data = await api("/api/owner/activity?limit=300");
+        const users = data.users || [];
+        const activity = data.activity || [];
+        if (usersBox) {
+            usersBox.replaceChildren();
+            if (!users.length) usersBox.textContent = "No registered users yet.";
+            users.forEach(user => {
+                const row = document.createElement("p");
+                row.className = "owner-record";
+                row.textContent = `${user.name} · ${user.email} · Joined ${user.created_at ? new Date(user.created_at).toLocaleString() : "Unknown"}`;
+                usersBox.appendChild(row);
+            });
+        }
+        if (activityBox) {
+            activityBox.replaceChildren();
+            if (!activity.length) activityBox.textContent = "No login activity yet.";
+            activity.forEach(item => {
+                const row = document.createElement("p");
+                row.className = "owner-record";
+                row.textContent = `${item.name} · ${item.email} · ${item.event} · ${item.created_at ? new Date(item.created_at).toLocaleString() : "Unknown"}`;
+                activityBox.appendChild(row);
+            });
+        }
+        showStatus("ownerStatus", `${users.length} accounts · ${activity.length} activity records`, true);
+    } catch (error) {
+        showStatus("ownerStatus", error.message);
+        if (usersBox) usersBox.textContent = "Could not load records.";
+        if (activityBox) activityBox.textContent = "Could not load records.";
+    }
 }
 
 document.addEventListener("DOMContentLoaded", () => {

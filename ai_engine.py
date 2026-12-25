@@ -212,17 +212,17 @@ def get_ai_response(messages, user_memory=None):
     contains_images = has_images(messages)
 
     if contains_images:
-        primary = os.getenv("OPENROUTER_VISION_MODEL", "").strip()
-
-        if not primary:
-            raise RuntimeError(
-                "Image understanding is not configured. "
-                "Set OPENROUTER_VISION_MODEL in Render."
-            )
+        primary = os.getenv(
+            "OPENROUTER_VISION_MODEL",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        ).strip()
 
         models = [primary] + env_models(
             "OPENROUTER_VISION_FALLBACK_MODELS"
-        )
+        ) + [
+            "google/gemma-4-26b-a4b-it:free",
+            "openrouter/free"
+        ]
 
     else:
         primary = os.getenv(
@@ -232,7 +232,12 @@ def get_ai_response(messages, user_memory=None):
 
         models = [primary] + env_models(
             "OPENROUTER_FALLBACK_MODELS"
-        )
+        ) + [
+            "recursive/flint-1.1:free",
+            "z-ai/glm-5.3:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "openrouter/free"
+        ]
 
     models = list(dict.fromkeys(
         model for model in models if model
@@ -334,9 +339,6 @@ def get_ai_response(messages, user_memory=None):
                         f"{response.status_code}: {error_message}"
                     )
 
-                    if response.status_code in (401, 402, 403):
-                        raise RuntimeError(last_error)
-
                     if (
                         response.status_code == 429
                         or response.status_code >= 500
@@ -393,8 +395,9 @@ def get_ai_response(messages, user_memory=None):
                     time.sleep(1)
                     continue
 
-            except RuntimeError:
-                raise
+            except RuntimeError as error:
+                last_error = str(error)
+                break
 
     raise RuntimeError(
         "JARVIS could not get an AI response. " + last_error

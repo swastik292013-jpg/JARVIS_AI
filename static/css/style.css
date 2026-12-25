@@ -1151,3 +1151,9 @@ body.light .image-controls select {
         padding: 8px;
     }
 }
+
+
+/* Owner activity records */
+.owner-records { max-height: 420px; overflow: auto; margin-top: 12px; }
+.owner-record { padding: 9px 0; border-bottom: 1px solid var(--line, #263247); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+#ownerAccessButton[hidden] { display: none !important; }
