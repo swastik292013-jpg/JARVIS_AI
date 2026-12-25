@@ -1,420 +1,1340 @@
+
 import os
+import io
 import re
 import json
 import base64
-import binascii
-from datetime import datetime, timezone
+import logging
+import time
+
+from datetime import datetime, timezone, timedelta
 from functools import wraps
-from io import BytesIO
 
 import requests
-from flask import Flask, jsonify, render_template, request, session
+
+from dotenv import load_dotenv
+from flask import Flask, render_template, request, jsonify, session
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import Index, make_url
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from dotenv import load_dotenv
+
+from ai_engine import get_ai_response
+
+
+# =========================================================
+# CONFIGURATION
+# =========================================================
 
 load_dotenv()
+logging.basicConfig(level=logging.INFO)
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "change-this-secret-before-production")
-app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "sqlite:///jarvis.db").replace("postgres://", "postgresql://", 1)
-app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024
-app.config["SESSION_COOKIE_HTTPONLY"] = True
-app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.getenv("COOKIE_SECURE", "true").lower() == "true"
+
+secret_key = os.getenv("SECRET_KEY")
+
+if not secret_key:
+    if os.getenv("RENDER"):
+        raise RuntimeError("SECRET_KEY must be configured in Render.")
+
+    secret_key = "local-development-secret-change-before-deployment"
+
+app.config.update(
+    SECRET_KEY=secret_key,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv(
+        "COOKIE_SECURE",
+        "true" if os.getenv("RENDER") else "false"
+    ).lower() == "true",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+    MAX_CONTENT_LENGTH=40 * 1024 * 1024,
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+)
+
+database_url = os.getenv("DATABASE_URL", "").strip()
+
+if database_url:
+    if database_url.startswith("postgres://"):
+        database_url = database_url.replace(
+            "postgres://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    elif database_url.startswith("postgresql://"):
+        database_url = database_url.replace(
+            "postgresql://",
+            "postgresql+psycopg://",
+            1
+        )
+
+    try:
+        parsed_url = make_url(database_url)
+    except Exception as error:
+        raise RuntimeError(
+            "DATABASE_URL is invalid. Check your Render PostgreSQL URL."
+        ) from error
+
+    if parsed_url.drivername not in (
+        "postgresql+psycopg",
+        "sqlite",
+    ):
+        raise RuntimeError(
+            "Unsupported DATABASE_URL driver."
+        )
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = database_url
+
+else:
+    if os.getenv("RENDER"):
+        raise RuntimeError(
+            "DATABASE_URL is missing. Add your Render PostgreSQL URL."
+        )
+
+    db_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "jarvis.db"
+    )
+
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///" + db_path
+
 
 db = SQLAlchemy(app)
 
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=["60 per hour"],
+    storage_uri=os.getenv("RATELIMIT_STORAGE_URI", "memory://"),
+)
+
+
+# =========================================================
+# DATABASE MODELS
+# =========================================================
 
 class User(db.Model):
+    __tablename__ = "users"
+
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(80), nullable=False)
-    email = db.Column(db.String(160), unique=True, nullable=False, index=True)
+    email = db.Column(
+        db.String(160),
+        unique=True,
+        nullable=False,
+        index=True
+    )
     password_hash = db.Column(db.String(255), nullable=False)
-    memory_text = db.Column(db.Text, default="")
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    memory_text = db.Column(db.Text, nullable=False, default="")
+
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
+
+    chats = db.relationship(
+        "Chat",
+        backref="owner",
+        lazy=True,
+        cascade="all, delete-orphan"
+    )
 
 
 class Chat(db.Model):
+    __tablename__ = "chats"
+
     id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
-    title = db.Column(db.String(180), default="New chat")
-    messages_json = db.Column(db.Text, default="[]")
-    updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
-    @property
-    def messages(self):
-        try:
-            value = json.loads(self.messages_json or "[]")
-            return value if isinstance(value, list) else []
-        except (ValueError, TypeError):
-            return []
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False
+    )
 
+    title = db.Column(
+        db.String(180),
+        nullable=False,
+        default="New Chat"
+    )
 
-def current_user():
-    uid = session.get("user_id")
-    return db.session.get(User, uid) if uid else None
+    messages_json = db.Column(
+        db.Text,
+        nullable=False,
+        default="[]"
+    )
 
+    created_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
 
-def login_required(fn):
-    @wraps(fn)
-    def wrapper(*args, **kwargs):
-        if not current_user():
-            return jsonify({"error": "Please log in to continue."}), 401
-        return fn(*args, **kwargs)
-    return wrapper
-
-
-def error(message, status=400):
-    return jsonify({"error": str(message)}), status
-
-
-def safe_messages(raw):
-    if not isinstance(raw, list) or not raw:
-        raise ValueError("Send at least one message.")
-    cleaned = []
-    for item in raw[-30:]:
-        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
-            continue
-        content = item.get("content", "")
-        if isinstance(content, str):
-            cleaned.append({"role": item["role"], "content": content[:16000]})
-            continue
-        if isinstance(content, list):
-            parts = []
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    parts.append({"type": "text", "text": str(part.get("text", ""))[:12000]})
-                elif part.get("type") == "image_url" and item["role"] == "user":
-                    image_url = part.get("image_url", {}).get("url", "") if isinstance(part.get("image_url"), dict) else ""
-                    if not isinstance(image_url, str) or len(image_url) > 7_500_000:
-                        raise ValueError("Image is too large or invalid.")
-                    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", image_url)
-                    if not match:
-                        raise ValueError("Only PNG, JPG and WEBP images are supported.")
-                    try:
-                        raw_bytes = base64.b64decode(match.group(2), validate=True)
-                    except (binascii.Error, ValueError):
-                        raise ValueError("Invalid image data.")
-                    if len(raw_bytes) > 5 * 1024 * 1024:
-                        raise ValueError("Each image must be 5 MB or smaller.")
-                    parts.append({"type": "image_url", "image_url": {"url": image_url}})
-            cleaned.append({"role": item["role"], "content": parts})
-    if not cleaned or cleaned[-1]["role"] != "user":
-        raise ValueError("The latest message must be from the user.")
-    # Keep image payloads only in the latest user message; old images become text placeholders.
-    for message in cleaned[:-1]:
-        if isinstance(message.get("content"), list):
-            new_parts = []
-            for part in message["content"]:
-                if part.get("type") == "image_url":
-                    new_parts.append({"type": "text", "text": "[Earlier image attachment]"})
-                else:
-                    new_parts.append(part)
-            message["content"] = new_parts
-    return cleaned
+    updated_at = db.Column(
+        db.DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False
+    )
 
 
-def persistable(messages):
-    result = []
-    for message in messages:
-        content = message.get("content", "")
-        if isinstance(content, list):
-            text_parts = []
-            for part in content:
-                if part.get("type") == "text":
-                    text_parts.append(part.get("text", ""))
-                elif part.get("type") == "image_url":
-                    text_parts.append("[Image attachment]")
-            content = "\n".join(text_parts)
-        result.append({"role": message["role"], "content": str(content)[:16000]})
-    return result
-
-
-@app.get("/")
-def home():
-    return render_template("index.html")
-
-
-@app.get("/api/health")
-def health():
-    return jsonify({"status": "ok", "app": "JARVIS AI", "time": datetime.now(timezone.utc).isoformat()})
-
-
-@app.post("/api/auth/register")
-def register():
-    data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()[:80]
-    email = str(data.get("email", "")).strip().lower()[:160]
-    password = str(data.get("password", ""))
-    if len(name) < 2 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        return error("Enter a valid name and email address.")
-    if len(password) < 8:
-        return error("Password must contain at least 8 characters.")
-    if User.query.filter_by(email=email).first():
-        return error("An account with this email already exists.", 409)
-    user = User(name=name, email=email, password_hash=generate_password_hash(password))
-    db.session.add(user)
-    db.session.commit()
-    session.clear()
-    session["user_id"] = user.id
-    return jsonify({"ok": True, "user": {"id": user.id, "name": user.name, "email": user.email}})
-
-
-@app.post("/api/auth/login")
-def login():
-    data = request.get_json(silent=True) or {}
-    email = str(data.get("email", "")).strip().lower()
-    password = str(data.get("password", ""))
-    user = User.query.filter_by(email=email).first()
-    if not user or not check_password_hash(user.password_hash, password):
-        return error("Incorrect email or password.", 401)
-    session.clear()
-    session["user_id"] = user.id
-    return jsonify({"ok": True, "user": {"id": user.id, "name": user.name, "email": user.email}})
-
-
-@app.get("/api/auth/me")
-def me():
-    user = current_user()
-    if not user:
-        return jsonify({"user": None})
-    return jsonify({"user": {"id": user.id, "name": user.name, "email": user.email}})
-
-
-@app.post("/api/auth/logout")
-def logout():
-    session.clear()
-    return jsonify({"ok": True})
-
-
-@app.put("/api/profile")
-@login_required
-def update_profile():
-    user = current_user()
-    data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()[:80]
-    if len(name) < 2:
-        return error("Name must contain at least 2 characters.")
-    user.name = name
-    db.session.commit()
-    return jsonify({"ok": True, "user": {"id": user.id, "name": user.name, "email": user.email}})
-
-
-@app.get("/api/memory")
-@login_required
-def get_memory():
-    return jsonify({"memory": current_user().memory_text or ""})
-
-
-@app.put("/api/memory")
-@login_required
-def save_memory():
-    data = request.get_json(silent=True) or {}
-    current_user().memory_text = str(data.get("memory", ""))[:12000]
-    db.session.commit()
-    return jsonify({"ok": True})
-
-
-@app.get("/api/chats")
-@login_required
-def list_chats():
-    chats = Chat.query.filter_by(user_id=current_user().id).order_by(Chat.updated_at.desc()).all()
-    return jsonify({"chats": [{"id": c.id, "title": c.title, "updated_at": c.updated_at.isoformat()} for c in chats]})
-
-
-@app.post("/api/chats")
-@login_required
-def create_chat():
-    chat = Chat(user_id=current_user().id, title="New chat", messages_json="[]")
-    db.session.add(chat)
-    db.session.commit()
-    return jsonify({"chat": {"id": chat.id, "title": chat.title, "messages": []}})
-
-
-@app.get("/api/chats/<int:chat_id>")
-@login_required
-def get_chat(chat_id):
-    chat = Chat.query.filter_by(id=chat_id, user_id=current_user().id).first_or_404()
-    return jsonify({"chat": {"id": chat.id, "title": chat.title, "messages": chat.messages}})
-
-
-@app.delete("/api/chats/<int:chat_id>")
-@login_required
-def delete_chat(chat_id):
-    chat = Chat.query.filter_by(id=chat_id, user_id=current_user().id).first_or_404()
-    db.session.delete(chat)
-    db.session.commit()
-    return jsonify({"ok": True})
-
-
-@app.post("/api/chat")
-@login_required
-def chat_endpoint():
-    from ai_engine import get_ai_response
-    data = request.get_json(silent=True) or {}
-    try:
-        messages = safe_messages(data.get("messages"))
-    except ValueError as exc:
-        return error(exc)
-    chat_id = data.get("chat_id")
-    chat = None
-    if chat_id:
-        try:
-            chat = Chat.query.filter_by(id=int(chat_id), user_id=current_user().id).first()
-        except (TypeError, ValueError):
-            chat = None
-    if chat is None:
-        chat = Chat(user_id=current_user().id, title="New chat", messages_json="[]")
-        db.session.add(chat)
-        db.session.flush()
-    try:
-        answer = get_ai_response(messages, current_user().memory_text or "")
-    except Exception as exc:
-        db.session.rollback()
-        return error(str(exc), 502)
-    saved = persistable(messages)
-    saved.append({"role": "assistant", "content": answer})
-    chat.messages_json = json.dumps(saved, ensure_ascii=False)
-    if chat.title == "New chat":
-        first = saved[0].get("content", "") if saved else "New chat"
-        if isinstance(first, list):
-            first = " ".join(p.get("text", "") for p in first if isinstance(p, dict))
-        chat.title = (str(first).strip().splitlines()[0][:64] or "New chat")
-    chat.updated_at = datetime.now(timezone.utc)
-    db.session.commit()
-    return jsonify({"reply": answer, "chat_id": chat.id, "title": chat.title})
-
-
-def openverse_search(query, page):
-    response = requests.get("https://api.openverse.org/v1/images/", params={"q": query, "page": page, "page_size": 20}, timeout=20)
-    response.raise_for_status()
-    data = response.json()
-    images = []
-    for item in data.get("results", []):
-        image_url = item.get("thumbnail") or item.get("url")
-        if not image_url:
-            continue
-        images.append({"title": item.get("title") or "Untitled image", "url": item.get("url") or image_url,
-                       "thumbnail": image_url, "source": item.get("foreign_landing_url") or item.get("url"),
-                       "creator": item.get("creator") or "Unknown creator", "license": item.get("license") or "Unknown license",
-                       "license_url": item.get("license_url") or ""})
-    return images, bool(data.get("next")), "Openverse"
-
-
-def wikimedia_search(query, page):
-    params = {"action": "query", "format": "json", "formatversion": 2, "generator": "search",
-              "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6, "gsrlimit": 20,
-              "gsroffset": (page - 1) * 20, "prop": "imageinfo", "iiprop": "url|extmetadata", "iiurlwidth": 600}
-    response = requests.get("https://commons.wikimedia.org/w/api.php", params=params,
-                             headers={"User-Agent": "JARVISAI/1.0 (educational assistant)"}, timeout=20)
-    response.raise_for_status()
-    data = response.json()
-    images = []
-    for item in data.get("query", {}).get("pages", []):
-        info = (item.get("imageinfo") or [{}])[0]
-        meta = info.get("extmetadata") or {}
-        def meta_value(key):
-            return re.sub("<[^>]+>", "", str((meta.get(key) or {}).get("value", "")))
-        thumb = info.get("thumburl") or info.get("url")
-        if thumb:
-            images.append({"title": item.get("title", "Wikimedia image"), "url": info.get("descriptionurl") or info.get("url"),
-                           "thumbnail": thumb, "source": info.get("descriptionurl") or info.get("url"),
-                           "creator": meta_value("Artist") or "Wikimedia contributor",
-                           "license": meta_value("LicenseShortName") or "See source page", "license_url": meta_value("LicenseUrl")})
-    return images, bool(data.get("continue")), "Wikimedia Commons"
-
-
-@app.get("/api/images/search")
-@login_required
-def image_search():
-    query = str(request.args.get("q", "")).strip()[:180]
-    try:
-        page = max(1, min(20, int(request.args.get("page", "1"))))
-    except ValueError:
-        page = 1
-    if not query:
-        return error("Enter an image search query.")
-    try:
-        images, has_more, provider = openverse_search(query, page)
-        if not images:
-            raise RuntimeError("No Openverse results")
-    except Exception:
-        try:
-            images, has_more, provider = wikimedia_search(query, page)
-        except Exception as exc:
-            return error(f"Image search is temporarily unavailable: {exc}", 502)
-    return jsonify({"images": images, "has_more": has_more, "page": page, "provider": provider})
-
-
-@app.get("/api/search")
-@login_required
-def web_search():
-    query = str(request.args.get("q", "")).strip()[:180]
-    if not query:
-        return error("Enter a search query.")
-    try:
-        from urllib.parse import quote_plus
-        url = "https://html.duckduckgo.com/html/?q=" + quote_plus(query)
-        response = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-        response.raise_for_status()
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(response.text, "html.parser")
-        results = []
-        for node in soup.select(".result")[:10]:
-            link = node.select_one("a.result__a")
-            snippet = node.select_one(".result__snippet")
-            if link and link.get("href"):
-                results.append({"title": link.get_text(" ", strip=True), "url": link["href"],
-                                "snippet": snippet.get_text(" ", strip=True) if snippet else ""})
-        return jsonify({"results": results})
-    except Exception as exc:
-        return error(f"Web search failed: {exc}", 502)
-
-
-@app.post("/api/files/analyze")
-@login_required
-def analyze_file():
-    if "file" not in request.files:
-        return error("Choose a file first.")
-    file = request.files["file"]
-    filename = secure_filename(file.filename or "")
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in {"txt", "pdf", "docx"}:
-        return error("Supported formats: TXT, PDF and DOCX.")
-    raw = file.read(8 * 1024 * 1024 + 1)
-    if len(raw) > 8 * 1024 * 1024:
-        return error("File must be 8 MB or smaller.")
-    try:
-        if ext == "txt":
-            text_content = raw.decode("utf-8", errors="replace")
-        elif ext == "pdf":
-            from pypdf import PdfReader
-            reader = PdfReader(BytesIO(raw))
-            text_content = "\n".join(page.extract_text() or "" for page in reader.pages[:40])
-        else:
-            from docx import Document
-            document = Document(BytesIO(raw))
-            text_content = "\n".join(p.text for p in document.paragraphs)
-        text_content = text_content.strip()[:30000]
-        if not text_content:
-            return error("No readable text was found in this file. Scanned PDFs need OCR.")
-        return jsonify({"filename": filename, "text": text_content})
-    except Exception as exc:
-        return error(f"Could not read this file: {exc}")
-
-
-@app.errorhandler(413)
-def too_large(_):
-    return jsonify({"error": "Request is too large. Reduce the file or image size."}), 413
-
+Index("ix_chats_user_updated", Chat.user_id, Chat.updated_at)
 
 with app.app_context():
     db.create_all()
 
+
+# =========================================================
+# COMMON HELPERS
+# =========================================================
+
+def json_error(message, status=400):
+    return jsonify({
+        "success": False,
+        "error": message
+    }), status
+
+
+def current_user():
+    user_id = session.get("user_id")
+
+    if not user_id:
+        return None
+
+    return db.session.get(User, user_id)
+
+
+def user_data(user):
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email
+    }
+
+
+def login_required(function):
+    @wraps(function)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+
+        if not user:
+            session.clear()
+            return json_error(
+                "Please log in to continue.",
+                401
+            )
+
+        return function(*args, **kwargs)
+
+    return wrapper
+
+
+def safe_ai_response(messages, user_memory=""):
+    try:
+        result = get_ai_response(
+            messages,
+            user_memory=user_memory or ""
+        )
+
+    except Exception as error:
+        app.logger.exception("AI engine failed")
+
+        # Give a useful setup error for missing vision configuration.
+        if "OPENROUTER_VISION_MODEL" in str(error):
+            raise RuntimeError(str(error)) from error
+
+        raise RuntimeError(
+            "AI service is temporarily unavailable. "
+            "Please check your OpenRouter configuration and try again."
+        ) from error
+
+    if not isinstance(result, dict):
+        raise RuntimeError("Invalid response from AI engine.")
+
+    answer = result.get("answer")
+
+    if not isinstance(answer, str) or not answer.strip():
+        raise RuntimeError("AI returned an empty response.")
+
+    return {
+        "answer": answer.strip(),
+        "model": str(result.get("model", "Unknown"))
+    }
+
+
+def get_chat_messages(chat):
+    try:
+        messages = json.loads(chat.messages_json or "[]")
+
+        return messages if isinstance(messages, list) else []
+
+    except (TypeError, ValueError):
+        return []
+
+
+def message_text(content):
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        return "\n".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict)
+            and part.get("type") == "text"
+            and isinstance(part.get("text"), str)
+        )
+
+    return ""
+
+
+def persistable_messages(messages):
+    """
+    Do not save Base64 image data in PostgreSQL.
+    Save a small placeholder instead.
+    """
+
+    saved = []
+
+    for message in messages:
+        content = message.get("content")
+
+        if isinstance(content, str):
+            safe_content = content
+
+        elif isinstance(content, list):
+            safe_content = []
+
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+
+                if part.get("type") == "text":
+                    safe_content.append({
+                        "type": "text",
+                        "text": str(part.get("text", ""))[:12000]
+                    })
+
+                elif part.get("type") == "image_url":
+                    safe_content.append({
+                        "type": "text",
+                        "text": "[Image attachment. Image data is not stored in chat history.]"
+                    })
+
+        else:
+            continue
+
+        saved.append({
+            "role": message["role"],
+            "content": safe_content
+        })
+
+    return saved
+
+
+# =========================================================
+# MULTIMODAL MESSAGE VALIDATION
+# =========================================================
+
+def validate_chat_messages(messages):
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("Please enter a message.")
+
+    if len(messages) > 30:
+        raise ValueError("Conversation history is too long.")
+
+    clean_messages = []
+    total_images = 0
+
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Invalid message format.")
+
+        role = message.get("role")
+        content = message.get("content")
+
+        if role not in ("user", "assistant"):
+            raise ValueError("Invalid message role.")
+
+        if isinstance(content, str):
+            content = content.strip()
+
+            if not content or len(content) > 12000:
+                raise ValueError("Message length is invalid.")
+
+            clean_content = content
+
+        elif isinstance(content, list) and content:
+            clean_content = []
+
+            for part in content:
+                if not isinstance(part, dict):
+                    raise ValueError("Invalid message content block.")
+
+                part_type = part.get("type")
+
+                if part_type == "text":
+                    text = part.get("text")
+
+                    if not isinstance(text, str):
+                        raise ValueError("Invalid text content.")
+
+                    if len(text) > 12000:
+                        raise ValueError("Message text is too long.")
+
+                    if text.strip():
+                        clean_content.append({
+                            "type": "text",
+                            "text": text.strip()
+                        })
+
+                elif part_type == "image_url":
+                    if role != "user":
+                        raise ValueError(
+                            "Only user messages can contain images."
+                        )
+
+                    total_images += 1
+
+                    if total_images > 5:
+                        raise ValueError(
+                            "Maximum 5 images are allowed."
+                        )
+
+                    image_obj = part.get("image_url")
+
+                    if not isinstance(image_obj, dict):
+                        raise ValueError("Invalid image attachment.")
+
+                    url = image_obj.get("url", "")
+
+                    if not isinstance(url, str):
+                        raise ValueError("Invalid image data.")
+
+                    match = re.fullmatch(
+                        r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)",
+                        url
+                    )
+
+                    if not match:
+                        raise ValueError(
+                            "Only PNG, JPG and WEBP images are supported."
+                        )
+
+                    mime = match.group(1)
+                    encoded = match.group(2)
+
+                    if len(encoded) > 7_000_000:
+                        raise ValueError("Image is too large.")
+
+                    try:
+                        image_bytes = base64.b64decode(
+                            encoded,
+                            validate=True
+                        )
+                    except Exception as error:
+                        raise ValueError("Invalid image data.") from error
+
+                    if (
+                        not image_bytes
+                        or len(image_bytes) > 5 * 1024 * 1024
+                    ):
+                        raise ValueError(
+                            "Each image must be 5 MB or smaller."
+                        )
+
+                    if (
+                        mime == "png"
+                        and not image_bytes.startswith(
+                            b"\x89PNG\r\n\x1a\n"
+                        )
+                    ):
+                        raise ValueError("Invalid PNG image.")
+
+                    if (
+                        mime == "jpeg"
+                        and not image_bytes.startswith(b"\xff\xd8\xff")
+                    ):
+                        raise ValueError("Invalid JPG image.")
+
+                    if mime == "webp" and not (
+                        image_bytes.startswith(b"RIFF")
+                        and image_bytes[8:12] == b"WEBP"
+                    ):
+                        raise ValueError("Invalid WEBP image.")
+
+                    clean_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": url}
+                    })
+
+                else:
+                    raise ValueError(
+                        "Unsupported message content type."
+                    )
+
+            if not clean_content:
+                raise ValueError("Message content is empty.")
+
+        else:
+            raise ValueError("Invalid message content.")
+
+        clean_messages.append({
+            "role": role,
+            "content": clean_content
+        })
+
+    if clean_messages[-1]["role"] != "user":
+        raise ValueError("Last message must be from the user.")
+
+    return clean_messages
+
+
+# =========================================================
+# MAIN PAGE
+# =========================================================
+
+@app.route("/")
+def home():
+    return render_template("index.html")
+
+
+# =========================================================
+# AUTHENTICATION
+# =========================================================
+
+@app.route("/api/auth/register", methods=["POST"])
+@limiter.limit("5 per hour")
+def register():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+
+    if not name or len(name) > 80:
+        return json_error("Enter a valid name.")
+
+    if (
+        not email
+        or len(email) > 160
+        or "@" not in email
+        or "." not in email.split("@")[-1]
+    ):
+        return json_error("Enter a valid email address.")
+
+    if len(password) < 8 or len(password) > 128:
+        return json_error(
+            "Password must be between 8 and 128 characters."
+        )
+
+    if User.query.filter_by(email=email).first():
+        return json_error(
+            "This email is already registered.",
+            409
+        )
+
+    try:
+        user = User(
+            name=name,
+            email=email,
+            password_hash=generate_password_hash(password)
+        )
+
+        db.session.add(user)
+        db.session.commit()
+
+        session.clear()
+        session["user_id"] = user.id
+        session.permanent = True
+
+        return jsonify({
+            "success": True,
+            "message": "Account created successfully.",
+            "user": user_data(user)
+        }), 201
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Registration error")
+
+        return json_error(
+            "Could not create your account.",
+            500
+        )
+
+
+@app.route("/api/auth/login", methods=["POST"])
+@limiter.limit("10 per minute")
+def login():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    email = str(data.get("email", "")).strip().lower()
+    password = str(data.get("password", ""))
+
+    user = User.query.filter_by(email=email).first()
+
+    if not user or not check_password_hash(
+        user.password_hash,
+        password
+    ):
+        return json_error(
+            "Incorrect email or password.",
+            401
+        )
+
+    session.clear()
+    session["user_id"] = user.id
+    session.permanent = True
+
+    return jsonify({
+        "success": True,
+        "message": "Welcome back.",
+        "user": user_data(user)
+    })
+
+
+@app.route("/api/auth/me", methods=["GET"])
+def auth_me():
+    user = current_user()
+
+    if not user:
+        return jsonify({
+            "success": True,
+            "logged_in": False
+        })
+
+    return jsonify({
+        "success": True,
+        "logged_in": True,
+        "user": user_data(user)
+    })
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def logout():
+    session.clear()
+
+    return jsonify({
+        "success": True,
+        "message": "Logged out successfully."
+    })
+
+
+# =========================================================
+# PROFILE
+# =========================================================
+
+@app.route("/api/profile", methods=["PUT"])
+@login_required
+def update_profile():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    name = str(data.get("name", "")).strip()
+
+    if len(name) < 2 or len(name) > 60:
+        return json_error(
+            "Name must be between 2 and 60 characters."
+        )
+
+    user = current_user()
+    user.name = name
+
+    try:
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "user": user_data(user)
+        })
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Profile update failed")
+
+        return json_error(
+            "Could not update profile.",
+            500
+        )
+
+
+# =========================================================
+# USER MEMORY
+# =========================================================
+
+@app.route("/api/memory", methods=["GET"])
+@login_required
+def get_memory():
+    user = current_user()
+
+    return jsonify({
+        "success": True,
+        "memory": user.memory_text or ""
+    })
+
+
+@app.route("/api/memory", methods=["PUT"])
+@login_required
+def save_memory():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    memory = data.get("memory", "")
+
+    if not isinstance(memory, str) or len(memory) > 12000:
+        return json_error(
+            "Memory must be text under 12000 characters."
+        )
+
+    user = current_user()
+
+    try:
+        user.memory_text = memory.strip()
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Memory saved successfully."
+        })
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Memory save error")
+
+        return json_error(
+            "Could not save memory.",
+            500
+        )
+
+
+# =========================================================
+# CHAT HISTORY
+# =========================================================
+
+@app.route("/api/chats", methods=["GET"])
+@login_required
+def get_chats():
+    user = current_user()
+
+    records = (
+        Chat.query
+        .filter_by(user_id=user.id)
+        .order_by(Chat.updated_at.desc())
+        .limit(100)
+        .all()
+    )
+
+    chats = [
+        {
+            "id": chat.id,
+            "title": chat.title,
+            "created_at": chat.created_at.isoformat(),
+            "updated_at": chat.updated_at.isoformat()
+        }
+        for chat in records
+    ]
+
+    return jsonify({
+        "success": True,
+        "chats": chats
+    })
+
+
+@app.route("/api/chats/<int:chat_id>", methods=["GET"])
+@login_required
+def get_chat(chat_id):
+    user = current_user()
+
+    chat = Chat.query.filter_by(
+        id=chat_id,
+        user_id=user.id
+    ).first()
+
+    if not chat:
+        return json_error("Chat not found.", 404)
+
+    messages = get_chat_messages(chat)
+
+    return jsonify({
+        "success": True,
+        "id": chat.id,
+        "title": chat.title,
+        "messages": messages,
+        "chat": {
+            "id": chat.id,
+            "title": chat.title,
+            "messages": messages
+        }
+    })
+
+
+@app.route("/api/chats/<int:chat_id>", methods=["DELETE"])
+@login_required
+def delete_chat(chat_id):
+    user = current_user()
+
+    chat = Chat.query.filter_by(
+        id=chat_id,
+        user_id=user.id
+    ).first()
+
+    if not chat:
+        return json_error("Chat not found.", 404)
+
+    try:
+        db.session.delete(chat)
+        db.session.commit()
+
+        return jsonify({"success": True})
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Chat deletion error")
+
+        return json_error(
+            "Could not delete chat.",
+            500
+        )
+
+
+# =========================================================
+# AI CHAT - TEXT + IMAGE SUPPORT
+# =========================================================
+
+@app.route("/api/chat", methods=["POST"])
+@limiter.limit("15 per minute")
+@login_required
+def chat():
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return json_error("Invalid request.")
+
+    try:
+        clean_messages = validate_chat_messages(
+            data.get("messages")
+        )
+    except ValueError as error:
+        return json_error(str(error))
+
+    chat_id = data.get("chat_id")
+    user = current_user()
+    chat_record = None
+
+    if chat_id is not None:
+        try:
+            chat_id = int(chat_id)
+        except (ValueError, TypeError):
+            return json_error("Invalid chat ID.")
+
+        chat_record = Chat.query.filter_by(
+            id=chat_id,
+            user_id=user.id
+        ).first()
+
+        if not chat_record:
+            return json_error("Chat not found.", 404)
+
+    try:
+        result = safe_ai_response(
+            clean_messages,
+            user_memory=user.memory_text
+        )
+
+        reply = result["answer"]
+
+        # Replace image Base64 with placeholders before saving.
+        saved_messages = persistable_messages(clean_messages)
+
+        saved_messages.append({
+            "role": "assistant",
+            "content": reply
+        })
+
+        if not chat_record:
+            first_message = next(
+                (
+                    message_text(message["content"])
+                    for message in clean_messages
+                    if message["role"] == "user"
+                ),
+                "New Chat"
+            )
+
+            title = first_message.strip()[:70] or "Image Chat"
+
+            chat_record = Chat(
+                user_id=user.id,
+                title=title,
+                messages_json=json.dumps(
+                    saved_messages,
+                    ensure_ascii=False
+                )
+            )
+
+            db.session.add(chat_record)
+
+        else:
+            chat_record.messages_json = json.dumps(
+                saved_messages,
+                ensure_ascii=False
+            )
+
+        chat_record.updated_at = datetime.now(timezone.utc)
+
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "reply": reply,
+            "model": result["model"],
+            "chat_id": chat_record.id
+        })
+
+    except RuntimeError as error:
+        db.session.rollback()
+        app.logger.error("AI response error: %s", error)
+
+        return json_error(str(error), 502)
+
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Unexpected chat error")
+
+        return json_error(
+            "Something went wrong. Please try again.",
+            500
+        )
+
+
+# =========================================================
+# OPENVERSE IMAGE SEARCH
+# =========================================================
+
+_openverse_token = None
+_openverse_token_expiry = 0
+
+
+def get_openverse_token():
+    global _openverse_token, _openverse_token_expiry
+
+    client_id = os.getenv("OPENVERSE_CLIENT_ID", "").strip()
+    client_secret = os.getenv("OPENVERSE_CLIENT_SECRET", "").strip()
+
+    if not client_id or not client_secret:
+        return None
+
+    if _openverse_token and time.time() < _openverse_token_expiry:
+        return _openverse_token
+
+    response = requests.post(
+        "https://api.openverse.org/v1/auth_tokens/token/",
+        data={
+            "grant_type": "client_credentials",
+            "client_id": client_id,
+            "client_secret": client_secret
+        },
+        timeout=15
+    )
+
+    response.raise_for_status()
+
+    payload = response.json()
+
+    _openverse_token = payload.get("access_token")
+
+    expires_in = int(payload.get("expires_in", 3600))
+    _openverse_token_expiry = time.time() + max(
+        expires_in - 60,
+        60
+    )
+
+    return _openverse_token
+
+
+@app.route("/api/images/search", methods=["GET"])
+@limiter.limit("20 per minute")
+def image_search():
+    query = (request.args.get("q") or "").strip()
+
+    try:
+        page = max(1, int(request.args.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+
+    if not query or len(query) > 180:
+        return json_error(
+            "Enter a valid image search query."
+        )
+
+    if page > 100:
+        return json_error("Page limit reached.")
+
+    try:
+        headers = {
+            "User-Agent": "JARVIS-AI/1.0"
+        }
+
+        token = get_openverse_token()
+
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+        response = requests.get(
+            "https://api.openverse.org/v1/images/",
+            params={
+                "q": query,
+                "page": page,
+                "page_size": 20,
+                "mature": "false"
+            },
+            headers=headers,
+            timeout=25
+        )
+
+        response.raise_for_status()
+
+        payload = response.json()
+        results = []
+
+        for item in payload.get("results", []):
+            image_url = item.get("url")
+            thumbnail = item.get("thumbnail") or image_url
+
+            if not image_url:
+                continue
+
+            results.append({
+                "title": item.get("title") or "Untitled image",
+                "url": image_url,
+                "thumbnail": thumbnail,
+                "source": item.get("foreign_landing_url"),
+                "creator": item.get("creator") or "Unknown creator",
+                "license": item.get("license") or "See source",
+                "license_url": item.get("license_url") or "",
+                "attribution": item.get("attribution") or ""
+            })
+
+        page_count = payload.get("page_count")
+
+        if isinstance(page_count, int):
+            has_more = page < page_count
+        else:
+            total = payload.get("result_count", 0)
+            has_more = total > page * 20
+
+        return jsonify({
+            "success": True,
+            "query": query,
+            "images": results,
+            "page": page,
+            "total": payload.get("result_count", 0),
+            "has_more": has_more
+        })
+
+    except requests.RequestException as error:
+        app.logger.exception(
+            "Openverse request failed: %s",
+            error
+        )
+
+        return json_error(
+            "Image provider is temporarily unavailable. "
+            "Please try again later.",
+            502
+        )
+
+    except (ValueError, TypeError):
+        app.logger.exception("Invalid Openverse response")
+
+        return json_error(
+            "Image search returned an invalid response.",
+            502
+        )
+
+
+# =========================================================
+# WEB SEARCH - DUCKDUCKGO
+# =========================================================
+
+@app.route("/api/search", methods=["GET"])
+@limiter.limit("20 per minute")
+def web_search():
+    query = (request.args.get("q") or "").strip()
+
+    if not query or len(query) > 250:
+        return json_error("Enter a valid search query.")
+
+    try:
+        from bs4 import BeautifulSoup
+
+        response = requests.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 Chrome/120.0 Safari/537.36"
+                )
+            },
+            timeout=20
+        )
+
+        response.raise_for_status()
+
+        soup = BeautifulSoup(
+            response.text,
+            "html.parser"
+        )
+
+        results = []
+
+        for item in soup.select(".result")[:10]:
+            link = item.select_one(".result__a")
+            snippet = item.select_one(".result__snippet")
+
+            if link and link.get("href"):
+                results.append({
+                    "title": link.get_text(" ", strip=True),
+                    "url": link.get("href"),
+                    "snippet": (
+                        snippet.get_text(" ", strip=True)
+                        if snippet else ""
+                    )
+                })
+
+        return jsonify({
+            "success": True,
+            "results": results
+        })
+
+    except Exception:
+        app.logger.exception("Web search failed")
+
+        return json_error(
+            "Web search is temporarily unavailable.",
+            502
+        )
+
+
+# =========================================================
+# DOCUMENT ANALYSIS - TXT / PDF / DOCX
+# =========================================================
+
+@app.route("/api/files/analyze", methods=["POST"])
+@limiter.limit("8 per hour")
+@login_required
+def analyze_file():
+    uploads = request.files.getlist("files")
+
+    if not uploads:
+        single = request.files.get("file")
+
+        if single:
+            uploads = [single]
+
+    question = (
+        request.form.get("question")
+        or "Summarize this document and explain its key points."
+    ).strip()
+
+    uploads = [
+        file for file in uploads
+        if file and file.filename
+    ]
+
+    if not uploads:
+        return json_error("Choose at least one document.")
+
+    if len(uploads) > 5:
+        return json_error(
+            "Maximum 5 documents are allowed."
+        )
+
+    if len(question) > 2000:
+        return json_error("Question is too long.")
+
+    document_parts = []
+    filenames = []
+
+    try:
+        for uploaded in uploads:
+            original_name = uploaded.filename
+            safe_name = secure_filename(original_name)
+
+            extension = os.path.splitext(safe_name)[1].lower()
+
+            if extension not in (".txt", ".pdf", ".docx"):
+                return json_error(
+                    "Supported formats: TXT, PDF and DOCX."
+                )
+
+            raw = uploaded.read(8 * 1024 * 1024 + 1)
+
+            if len(raw) > 8 * 1024 * 1024:
+                return json_error(
+                    f"{original_name} exceeds the 8 MB file limit.",
+                    413
+                )
+
+            if extension == ".txt":
+                extracted = raw.decode(
+                    "utf-8",
+                    errors="replace"
+                )
+
+            elif extension == ".pdf":
+                from pypdf import PdfReader
+
+                reader = PdfReader(io.BytesIO(raw))
+
+                extracted = "\n".join(
+                    page.extract_text() or ""
+                    for page in reader.pages[:30]
+                )
+
+            else:
+                from docx import Document
+
+                document = Document(io.BytesIO(raw))
+
+                extracted = "\n".join(
+                    paragraph.text
+                    for paragraph in document.paragraphs
+                )
+
+            if not extracted.strip():
+                return json_error(
+                    f"No readable text found in {original_name}. "
+                    "Scanned PDFs require OCR, which is not enabled."
+                )
+
+            document_parts.append(
+                f"\n\nDOCUMENT: {safe_name}\n"
+                f"{extracted[:12000]}"
+            )
+
+            filenames.append(safe_name)
+
+        user = current_user()
+
+        user_message = (
+            f"User request: {question}\n\n"
+            "Analyze the following uploaded documents and answer "
+            "the user's request.\n"
+            + "\n".join(document_parts)[:30000]
+        )
+
+        result = safe_ai_response(
+            [{"role": "user", "content": user_message}],
+            user_memory=user.memory_text
+        )
+
+        return jsonify({
+            "success": True,
+            "answer": result["answer"],
+            "reply": result["answer"],
+            "model": result["model"],
+            "files": filenames
+        })
+
+    except RuntimeError as error:
+        app.logger.error(
+            "Document AI error: %s",
+            error
+        )
+
+        return json_error(str(error), 502)
+
+    except Exception:
+        app.logger.exception("Document analysis failed")
+
+        return json_error(
+            "Could not read or analyze these documents.",
+            500
+        )
+
+
+# =========================================================
+# HEALTH CHECK
+# =========================================================
+
+@app.route("/api/health", methods=["GET"])
+def health():
+    return jsonify({
+        "status": "online",
+        "application": "JARVIS AI",
+        "version": "2.2"
+    })
+
+
+# =========================================================
+# ERROR HANDLERS
+# =========================================================
+
+@app.errorhandler(404)
+def not_found(error):
+    if request.path.startswith("/api/"):
+        return json_error(
+            "API endpoint not found.",
+            404
+        )
+
+    return "Page not found.", 404
+
+
+@app.errorhandler(413)
+def file_too_large(error):
+    return json_error(
+        "Uploaded data exceeds the maximum allowed size.",
+        413
+    )
+
+
+@app.errorhandler(429)
+def too_many_requests(error):
+    return json_error(
+        "Too many requests. Please try again later.",
+        429
+    )
+
+
+@app.errorhandler(500)
+def internal_error(error):
+    db.session.rollback()
+    app.logger.exception("Internal server error")
+
+    if request.path.startswith("/api/"):
+        return json_error(
+            "Internal server error.",
+            500
+        )
+
+    return "Internal server error.", 500
+
+
+# =========================================================
+# START APPLICATION
+# =========================================================
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
+    app.run(
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 5000)),
+        debug=False
+    )
