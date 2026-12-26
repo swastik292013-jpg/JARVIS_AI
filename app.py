@@ -261,11 +261,12 @@ def record_login(user):
     db.session.commit()
 
 
-def safe_ai_response(messages, user_memory=""):
+def safe_ai_response(messages, user_memory="", language_mode="auto"):
     try:
         result = get_ai_response(
             messages,
-            user_memory=user_memory or ""
+            user_memory=user_memory or "",
+            language_mode=language_mode or "auto"
         )
 
     except Exception as error:
@@ -929,7 +930,8 @@ def chat():
     try:
         result = safe_ai_response(
             clean_messages,
-            user_memory=user.memory_text
+            user_memory=user.memory_text,
+            language_mode=data.get("language_mode", "auto")
         )
 
         reply = result["answer"]
@@ -1038,42 +1040,94 @@ def get_openverse_token():
 
 
 def search_wikimedia_images(query, page=1):
-    """Fallback image search using Wikimedia Commons' public API."""
-    response = requests.get(
-        "https://commons.wikimedia.org/w/api.php",
-        params={
-            "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": query, "gsrnamespace": 6,
-            "gsrsort": "relevance", "gsrlimit": 20,
-            "gsroffset": (page - 1) * 20,
-            "prop": "imageinfo", "iiprop": "url|extmetadata",
-            "iiurlwidth": 640, "origin": "*", "formatversion": 2
-        },
-        headers={"User-Agent": "JARVIS-AI/1.1 (image search; contact: support@jarvis-ai.app)"},
-        timeout=20
-    )
-    response.raise_for_status()
-    payload = response.json()
-    pages = (payload.get("query") or {}).get("pages") or []
-    results = []
-    page_items = pages if isinstance(pages, list) else pages.values()
-    for item in page_items:
-        info_list = item.get("imageinfo") or []
-        if not info_list:
-            continue
-        info = info_list[0]
-        meta = info.get("extmetadata") or {}
+    """Search Commons files through two API shapes and return usable thumbnails."""
+    headers = {
+        "User-Agent": "JARVIS-AI/1.2 (image search; https://github.com/swastik292013-jpg/JARVIS_AI)"
+    }
+    offset = (page - 1) * 20
+    normalized = re.sub(r"[\s_-]+", " ", query).strip()
+    variants = [query, normalized]
+    if " " in normalized:
+        variants += [normalized.replace(" ", "-"), normalized.replace(" ", "")]
+    variants = list(dict.fromkeys(x for x in variants if x))
+    found = {}
+    continuation = None
+    last_error = None
+
+    for term in variants:
+        try:
+            response = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query", "format": "json", "formatversion": 2,
+                    "generator": "search", "gsrsearch": term,
+                    "gsrnamespace": 6, "gsrlimit": 20, "gsroffset": offset,
+                    "gsrsort": "relevance", "prop": "imageinfo",
+                    "iiprop": "url|extmetadata|mime", "iiurlwidth": 640,
+                    "origin": "*"
+                }, headers=headers, timeout=(8, 20)
+            )
+            response.raise_for_status()
+            payload = response.json()
+            pages = (payload.get("query") or {}).get("pages") or []
+            if isinstance(pages, dict): pages = list(pages.values())
+            for item in pages: found[item.get("title")] = item
+            continuation = payload.get("continue") or continuation
+            if len(found) >= 8: break
+        except (requests.RequestException, ValueError, TypeError) as error:
+            last_error = error
+
+    # Independent list=search + imageinfo fallback for cases where generator search is empty.
+    if not found:
+        for term in variants:
+            try:
+                sr = requests.get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    params={"action":"query", "format":"json", "formatversion":2,
+                            "list":"search", "srnamespace":6, "srlimit":20,
+                            "sroffset":offset, "srsearch":term, "origin":"*"},
+                    headers=headers, timeout=(8,20)
+                )
+                sr.raise_for_status()
+                hits=(sr.json().get("query") or {}).get("search") or []
+                titles=[h.get("title") for h in hits if h.get("title")]
+                if not titles: continue
+                ir=requests.get(
+                    "https://commons.wikimedia.org/w/api.php",
+                    params={"action":"query", "format":"json", "formatversion":2,
+                            "titles":"|".join(titles), "prop":"imageinfo",
+                            "iiprop":"url|extmetadata|mime", "iiurlwidth":640, "origin":"*"},
+                    headers=headers, timeout=(8,20)
+                )
+                ir.raise_for_status()
+                pages=(ir.json().get("query") or {}).get("pages") or []
+                if isinstance(pages,dict): pages=list(pages.values())
+                for item in pages: found[item.get("title")]=item
+                if found: break
+            except (requests.RequestException, ValueError, TypeError) as error:
+                last_error=error
+
+    results=[]
+    for item in found.values():
+        infos=item.get("imageinfo") or []
+        if not infos: continue
+        info=infos[0]
+        mime=(info.get("mime") or "").lower()
+        if mime and not mime.startswith("image/"): continue
+        thumb=info.get("thumburl") or info.get("url")
+        original=info.get("url")
+        if not thumb or not original: continue
+        meta=info.get("extmetadata") or {}
         results.append({
-            "title": item.get("title", "Wikimedia image"),
-            "url": info.get("url"),
-            "thumbnail": info.get("thumburl") or info.get("url"),
-            "source": info.get("descriptionurl"),
-            "creator": (meta.get("Artist") or {}).get("value", "Unknown creator"),
-            "license": (meta.get("LicenseShortName") or {}).get("value", "See source"),
-            "license_url": (meta.get("LicenseUrl") or {}).get("value", ""),
-            "attribution": "Wikimedia Commons"
+            "title":item.get("title", "Wikimedia image"), "url":original,
+            "thumbnail":thumb, "source":info.get("descriptionurl"),
+            "creator":(meta.get("Artist") or {}).get("value", "Unknown creator"),
+            "license":(meta.get("LicenseShortName") or {}).get("value", "See source"),
+            "license_url":(meta.get("LicenseUrl") or {}).get("value", ""),
+            "attribution":"Wikimedia Commons"
         })
-    return results, bool(payload.get("continue"))
+    if not results and last_error: raise last_error
+    return results[:20], bool(continuation) or len(results)>=20
 
 
 @app.route("/api/images/search", methods=["GET"])

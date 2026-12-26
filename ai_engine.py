@@ -196,7 +196,7 @@ def extract_answer(data):
     return ""
 
 
-def get_ai_response(messages, user_memory=None):
+def get_ai_response(messages, user_memory=None, language_mode="auto"):
     """Generate a text or image-aware JARVIS response using OpenRouter."""
 
     # Deterministic creator answer: this must work even when the AI provider is down.
@@ -251,6 +251,14 @@ def get_ai_response(messages, user_memory=None):
         raise RuntimeError("No AI models are configured.")
 
     system_content = DEFAULT_SYSTEM_PROMPT
+    language_instructions = {
+        "hinglish": "\n\nLANGUAGE MODE: HINGLISH. Reply in natural Hindi written in Roman letters mixed with common English words. Keep technical terms, code, and proper nouns in English. Do not switch to Devanagari unless explicitly requested.",
+        "hindi": "\n\nLANGUAGE MODE: HINDI. Reply in clear natural Hindi using Devanagari script. Keep code and technical identifiers unchanged.",
+        "english": "\n\nLANGUAGE MODE: ENGLISH. Reply in clear natural English.",
+        "auto": "\n\nLANGUAGE MODE: AUTO. Match the user's language and script."
+    }
+    mode = str(language_mode or "auto").strip().lower()
+    system_content += language_instructions.get(mode, language_instructions["auto"])
 
     if isinstance(user_memory, str) and user_memory.strip():
         system_content += (

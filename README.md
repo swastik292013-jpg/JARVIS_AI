@@ -60,3 +60,9 @@ The Images workspace uses OpenRouter's dedicated Images API. Set `OPENROUTER_API
 - Image results come from Openverse's openly licensed media catalogue. Results can be empty or temporarily unavailable due to provider rate limits.
 - Chat history and projects remain in the user's browser local storage.
 - Uploaded documents are processed in memory for the request and are not intentionally saved by this app.
+
+
+## Latest fixes
+- Image search now tries multiple Wikimedia Commons query formats and a second API path, returning thumbnail URLs and source/license metadata.
+- Added a top-bar response-language selector: Hinglish (default), Auto, Hindi, and English. The selection is saved in the browser and sent with chat requests.
+- When the search API returns no matching images, the Images page offers a direct link to Commons image results.

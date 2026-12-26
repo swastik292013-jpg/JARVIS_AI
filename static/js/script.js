@@ -19,6 +19,7 @@ let imageQuery = "";
 let imagePage = 1;
 let hasMoreImages = false;
 let currentUser = null;
+let languageMode = "hinglish";
 
 const get = (key, fallback) => {
     try {
@@ -31,6 +32,8 @@ const get = (key, fallback) => {
 const put = (key, value) => {
     localStorage.setItem(key, JSON.stringify(value));
 };
+
+languageMode = get("jarvisLanguageMode", "hinglish");
 
 async function api(url, options = {}) {
     const isForm = options.body instanceof FormData;
@@ -480,7 +483,8 @@ async function sendMessage() {
             method: "POST",
             body: JSON.stringify({
                 messages: messages.slice(-30),
-                chat_id: currentChatId
+                chat_id: currentChatId,
+                language_mode: languageMode
             })
         });
 
@@ -586,6 +590,17 @@ async function saveMemory() {
     }
 }
 
+function configureLanguageMode() {
+    const selector = $("languageMode");
+    if (!selector) return;
+    selector.value = languageMode;
+    selector.addEventListener("change", () => {
+        languageMode = ["auto", "hinglish", "hindi", "english"].includes(selector.value)
+            ? selector.value : "auto";
+        put("jarvisLanguageMode", languageMode);
+    });
+}
+
 async function searchImages(query, page = 1) {
     query = query.trim();
 
@@ -614,7 +629,7 @@ async function searchImages(query, page = 1) {
         results.innerHTML = "";
 
         images.forEach(image => {
-            const url = image.url || image.thumbnail;
+            const url = image.thumbnail || image.url;
 
             if (!url) return;
 
@@ -638,7 +653,17 @@ async function searchImages(query, page = 1) {
         });
 
         if (!results.children.length) {
-            results.textContent = "No images found.";
+            const empty = document.createElement("div");
+            empty.className = "image-empty-state";
+            const message = document.createElement("p");
+            message.textContent = "No matching images were returned. Try a shorter or more general search.";
+            const link = document.createElement("a");
+            link.href = `https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image&search=${encodeURIComponent(query)}`;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Open Wikimedia image results";
+            empty.append(message, link);
+            results.appendChild(empty);
         }
 
         const label = $("imagePageLabel");
@@ -1144,6 +1169,7 @@ function setupEvents() {
     // Correct HTML ID: newChat
     $("newChat")?.addEventListener("click", newChat);
 
+    configureLanguageMode();
     send?.addEventListener("click", sendMessage);
 
     input?.addEventListener("keydown", event => {
