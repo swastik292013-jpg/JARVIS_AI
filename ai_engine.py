@@ -32,6 +32,7 @@ BEHAVIOUR:
 IDENTITY:
 - Your name is JARVIS.
 - You are the AI assistant inside the JARVIS AI application.
+- Your creator is SWASTIK SINGH. If asked who built, made, created, developed, or programmed you, clearly answer: "SWASTIK SINGH made me."
 - Do not claim to be another AI service.
 """
 
@@ -198,6 +199,21 @@ def extract_answer(data):
 def get_ai_response(messages, user_memory=None):
     """Generate a text or image-aware JARVIS response using OpenRouter."""
 
+    # Deterministic creator answer: this must work even when the AI provider is down.
+    for item in reversed(messages):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        content = item.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(
+                str(part.get("text", "")) for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+        question = str(content).lower()
+        if re.search(r"\b(who\s+(build|built|made|created|developed|programmed)|who\s+is\s+your\s+(creator|developer|maker|builder))\b", question):
+            return {"answer": "SWASTIK SINGH made me. He is my creator and the person behind JARVIS AI.", "model": "JARVIS Identity"}
+        break
+
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
 
     if not api_key:
@@ -212,31 +228,19 @@ def get_ai_response(messages, user_memory=None):
     contains_images = has_images(messages)
 
     if contains_images:
-        primary = os.getenv(
-            "OPENROUTER_VISION_MODEL",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
-        ).strip()
-
-        models = [primary] + env_models(
-            "OPENROUTER_VISION_FALLBACK_MODELS"
-        ) + [
-            "google/gemma-4-26b-a4b-it:free",
-            "openrouter/free"
-        ]
+        # The OpenRouter free router filters for models that support image input.
+        primary = os.getenv("OPENROUTER_VISION_MODEL", "openrouter/free").strip()
+        models = [primary] + env_models("OPENROUTER_VISION_FALLBACK_MODELS")
+        models += ["nvidia/nemotron-3.5-super-vl:free"]
 
     else:
-        primary = os.getenv(
-            "OPENROUTER_PRIMARY_MODEL",
-            "openrouter/free"
-        ).strip()
-
-        models = [primary] + env_models(
-            "OPENROUTER_FALLBACK_MODELS"
-        ) + [
-            "recursive/flint-1.1:free",
+        primary = os.getenv("OPENROUTER_PRIMARY_MODEL", "openrouter/free").strip()
+        models = [primary] + env_models("OPENROUTER_FALLBACK_MODELS")
+        # Keep usable text-generation fallbacks when no custom list is configured.
+        models += [
+            "nvidia/nemotron-3-ultra:free",
             "z-ai/glm-5.3:free",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-            "openrouter/free"
+            "nvidia/nemotron-3.5-lightning:free"
         ]
 
     models = list(dict.fromkeys(
@@ -339,6 +343,9 @@ def get_ai_response(messages, user_memory=None):
                         f"{response.status_code}: {error_message}"
                     )
 
+                    if response.status_code in (401, 402, 403):
+                        raise RuntimeError(last_error)
+
                     if (
                         response.status_code == 429
                         or response.status_code >= 500
@@ -395,9 +402,8 @@ def get_ai_response(messages, user_memory=None):
                     time.sleep(1)
                     continue
 
-            except RuntimeError as error:
-                last_error = str(error)
-                break
+            except RuntimeError:
+                raise
 
     raise RuntimeError(
         "JARVIS could not get an AI response. " + last_error

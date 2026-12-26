@@ -145,6 +145,15 @@ class User(db.Model):
     )
 
 
+class LoginEvent(db.Model):
+    __tablename__ = "login_events"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = db.Column(db.String(160), nullable=False, index=True)
+    logged_in_at = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False, index=True)
+
+
 class Chat(db.Model):
     __tablename__ = "chats"
 
@@ -183,30 +192,6 @@ class Chat(db.Model):
 
 
 Index("ix_chats_user_updated", Chat.user_id, Chat.updated_at)
-
-
-class LoginActivity(db.Model):
-    __tablename__ = "login_activity"
-
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=True, index=True)
-    name = db.Column(db.String(80), nullable=False)
-    email = db.Column(db.String(160), nullable=False, index=True)
-    event = db.Column(db.String(24), nullable=False, default="login")
-    created_at = db.Column(
-        db.DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        nullable=False,
-        index=True
-    )
-
-
-OWNER_EMAIL = "swastik292013@gmail.com"
-
-
-def is_owner(user=None):
-    user = user or current_user()
-    return bool(user and user.email.lower() == OWNER_EMAIL)
 
 with app.app_context():
     db.create_all()
@@ -257,6 +242,25 @@ def login_required(function):
     return wrapper
 
 
+OWNER_EMAIL = "swastik292013@gmail.com"
+
+def owner_required(function):
+    @wraps(function)
+    @login_required
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if not user or user.email.lower() != OWNER_EMAIL:
+            return json_error("Owner access only.", 403)
+        return function(*args, **kwargs)
+    return wrapper
+
+
+def record_login(user):
+    """Store login metadata only. Never store or expose submitted passwords."""
+    db.session.add(LoginEvent(user_id=user.id, email=user.email))
+    db.session.commit()
+
+
 def safe_ai_response(messages, user_memory=""):
     try:
         result = get_ai_response(
@@ -271,13 +275,9 @@ def safe_ai_response(messages, user_memory=""):
         if "OPENROUTER_VISION_MODEL" in str(error):
             raise RuntimeError(str(error)) from error
 
-        detail = str(error).strip()
-        if len(detail) > 500:
-            detail = detail[:500]
         raise RuntimeError(
-            "AI provider failed after trying the available model fallbacks. "
-            "Check the OpenRouter API key and model availability. "
-            + ("Details: " + detail if detail else "")
+            "AI service is temporarily unavailable. "
+            "Please check your OpenRouter configuration and try again."
         ) from error
 
     if not isinstance(result, dict):
@@ -569,14 +569,6 @@ def register():
             409
         )
 
-    # The reserved owner identity cannot be claimed through public sign-up.
-    # The existing owner account (if already present in the database) remains usable.
-    if email == OWNER_EMAIL:
-        return json_error(
-            "The owner account must already exist. Public registration is disabled for this address.",
-            403
-        )
-
     try:
         user = User(
             name=name,
@@ -585,18 +577,16 @@ def register():
         )
 
         db.session.add(user)
-        db.session.flush()
-        db.session.add(LoginActivity(
-            user_id=user.id,
-            name=user.name,
-            email=user.email,
-            event="register"
-        ))
         db.session.commit()
 
         session.clear()
         session["user_id"] = user.id
         session.permanent = True
+        try:
+            record_login(user)
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Could not record registration login")
 
         return jsonify({
             "success": True,
@@ -636,21 +626,14 @@ def login():
             401
         )
 
-    try:
-        db.session.add(LoginActivity(
-            user_id=user.id,
-            name=user.name,
-            email=user.email,
-            event="login"
-        ))
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        app.logger.exception("Could not record login activity")
-
     session.clear()
     session["user_id"] = user.id
     session.permanent = True
+    try:
+        record_login(user)
+    except Exception:
+        db.session.rollback()
+        app.logger.exception("Could not record successful login")
 
     return jsonify({
         "success": True,
@@ -687,41 +670,34 @@ def logout():
 
 
 # =========================================================
-# OWNER ACCESS - LOGIN AUDIT (NO PASSWORDS ARE STORED OR SHOWN)
+# OWNER ACCESS - PRIVATE ACCOUNT AND LOGIN AUDIT
 # =========================================================
 
-@app.route("/api/owner/activity", methods=["GET"])
-@login_required
-def owner_activity():
-    user = current_user()
-    if not is_owner(user):
-        return json_error("Owner access only.", 403)
-
-    try:
-        limit = min(max(int(request.args.get("limit", 200)), 1), 1000)
-    except (TypeError, ValueError):
-        limit = 200
-
-    records = LoginActivity.query.order_by(
-        LoginActivity.created_at.desc()
-    ).limit(limit).all()
-
+@app.route("/api/owner/records", methods=["GET"])
+@owner_required
+def owner_records():
     users = User.query.order_by(User.created_at.desc()).all()
+    events = LoginEvent.query.order_by(LoginEvent.logged_in_at.desc()).all()
+    counts = dict(
+        db.session.query(Chat.user_id, db.func.count(Chat.id))
+        .group_by(Chat.user_id).all()
+    )
     return jsonify({
         "success": True,
         "users": [{
-            "id": item.id,
-            "name": item.name,
-            "email": item.email,
-            "created_at": item.created_at.isoformat() if item.created_at else None
-        } for item in users],
-        "activity": [{
-            "id": item.id,
-            "name": item.name,
-            "email": item.email,
-            "event": item.event,
-            "created_at": item.created_at.isoformat() if item.created_at else None
-        } for item in records]
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "created_at": user.created_at.isoformat() if user.created_at else None,
+            "chat_count": int(counts.get(user.id, 0))
+        } for user in users],
+        "logins": [{
+            "id": event.id,
+            "user_id": event.user_id,
+            "email": event.email,
+            "logged_in_at": event.logged_in_at.isoformat() if event.logged_in_at else None
+        } for event in events],
+        "passwords": "Passwords are never collected or displayed. Only secure password hashes are stored."
     })
 
 
@@ -1062,29 +1038,23 @@ def get_openverse_token():
 
 
 def search_wikimedia_images(query, page=1):
-    """Public fallback image search using Wikimedia Commons API."""
+    """Fallback image search using Wikimedia Commons' public API."""
     response = requests.get(
         "https://commons.wikimedia.org/w/api.php",
         params={
-            "action": "query",
-            "format": "json",
-            "generator": "search",
-            "gsrsearch": query,
-            "gsrnamespace": 6,
-            "gsrlimit": 20,
-            "gsroffset": (page - 1) * 20,
-            "prop": "imageinfo",
-            "iiprop": "url|extmetadata",
+            "action": "query", "format": "json", "generator": "search",
+            "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6,
+            "gsrlimit": 20, "gsroffset": (page - 1) * 20,
+            "prop": "imageinfo", "iiprop": "url|extmetadata",
             "iiurlwidth": 640
         },
         headers={"User-Agent": "JARVIS-AI/1.0 (image search)"},
-        timeout=25
+        timeout=20
     )
     response.raise_for_status()
     payload = response.json()
     pages = (payload.get("query") or {}).get("pages") or {}
     results = []
-
     for item in pages.values():
         info_list = item.get("imageinfo") or []
         if not info_list:
@@ -1092,17 +1062,16 @@ def search_wikimedia_images(query, page=1):
         info = info_list[0]
         meta = info.get("extmetadata") or {}
         results.append({
-            "title": re.sub(r"^File:", "", item.get("title", "Image")),
+            "title": item.get("title", "Wikimedia image"),
             "url": info.get("url"),
             "thumbnail": info.get("thumburl") or info.get("url"),
             "source": info.get("descriptionurl"),
             "creator": (meta.get("Artist") or {}).get("value", "Unknown creator"),
             "license": (meta.get("LicenseShortName") or {}).get("value", "See source"),
             "license_url": (meta.get("LicenseUrl") or {}).get("value", ""),
-            "attribution": (meta.get("Credit") or {}).get("value", "")
+            "attribution": "Wikimedia Commons"
         })
-
-    return results, bool((payload.get("continue") or {}).get("gsroffset"))
+    return results, bool(payload.get("continue"))
 
 
 @app.route("/api/images/search", methods=["GET"])
@@ -1113,14 +1082,12 @@ def image_search():
         page = max(1, int(request.args.get("page", 1)))
     except (TypeError, ValueError):
         page = 1
-
     if not query or len(query) > 180:
         return json_error("Enter a valid image search query.")
     if page > 100:
         return json_error("Page limit reached.")
 
-    errors = []
-    # First try Openverse. If token setup/provider fails, continue to Commons.
+    openverse_error = None
     try:
         headers = {"User-Agent": "JARVIS-AI/1.0"}
         try:
@@ -1128,13 +1095,12 @@ def image_search():
             if token:
                 headers["Authorization"] = f"Bearer {token}"
         except requests.RequestException as token_error:
-            app.logger.warning("Openverse token unavailable; trying public search: %s", token_error)
+            app.logger.warning("Openverse token unavailable; trying public endpoint: %s", token_error)
 
         response = requests.get(
             "https://api.openverse.org/v1/images/",
             params={"q": query, "page": page, "page_size": 20, "mature": "false"},
-            headers=headers,
-            timeout=20
+            headers=headers, timeout=20
         )
         response.raise_for_status()
         payload = response.json()
@@ -1154,19 +1120,18 @@ def image_search():
                 "attribution": item.get("attribution") or ""
             })
         if results:
+            total = payload.get("result_count", 0)
             page_count = payload.get("page_count")
-            has_more = page < page_count if isinstance(page_count, int) else bool(payload.get("result_count", 0) > page * 20)
-            return jsonify({"success": True, "query": query, "images": results, "page": page, "total": payload.get("result_count", len(results)), "has_more": has_more, "provider": "Openverse"})
-        errors.append("Openverse returned no results")
+            return jsonify({"success": True, "query": query, "images": results, "page": page, "total": total, "has_more": page < page_count if isinstance(page_count, int) else total > page * 20, "provider": "Openverse"})
     except (requests.RequestException, ValueError, TypeError) as error:
-        errors.append(str(error))
-        app.logger.warning("Openverse image search failed; falling back to Wikimedia: %s", error)
+        openverse_error = str(error)
+        app.logger.warning("Openverse search failed; trying Wikimedia Commons: %s", error)
 
     try:
         results, has_more = search_wikimedia_images(query, page)
         return jsonify({"success": True, "query": query, "images": results, "page": page, "total": None, "has_more": has_more, "provider": "Wikimedia Commons"})
     except (requests.RequestException, ValueError, TypeError) as error:
-        app.logger.exception("Wikimedia image search failed")
+        app.logger.exception("Both image providers failed. Openverse=%s Wikimedia=%s", openverse_error, error)
         return json_error("Image search providers are temporarily unavailable. Please try again later.", 502)
 
 

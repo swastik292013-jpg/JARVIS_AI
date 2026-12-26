@@ -132,6 +132,7 @@ async function submitAuth(event) {
 
         currentUser = authData.user || null;
         updateAccountDetails();
+        configureOwnerAccess();
         showApp(true);
         await initializeApp();
 
@@ -150,6 +151,7 @@ async function checkLogin() {
         if (data.logged_in === true) {
             currentUser = data.user || null;
             updateAccountDetails();
+            configureOwnerAccess();
             showApp(true);
             await initializeApp();
         } else {
@@ -177,6 +179,7 @@ async function logout() {
     selectedFiles = [];
     currentUser = null;
     updateAccountDetails();
+    configureOwnerAccess();
     closeAccountMenu();
 
     showApp(false);
@@ -507,7 +510,7 @@ async function sendMessage() {
 function showView(view) {
     const allowedViews = [
         "chat", "images", "library",
-        "plugins", "memory", "more", "owner"
+        "plugins", "memory", "more"
     ];
 
     if (!allowedViews.includes(view)) return;
@@ -608,7 +611,7 @@ async function searchImages(query, page = 1) {
         results.innerHTML = "";
 
         images.forEach(image => {
-            const url = image.thumbnail || image.url;
+            const url = image.url || image.thumbnail;
 
             if (!url) return;
 
@@ -951,8 +954,6 @@ function editDisplayName() {
 }
 
 function updateAccountDetails() {
-    const ownerButton = $("ownerAccessButton");
-    if (ownerButton) ownerButton.hidden = (currentUser?.email || "").toLowerCase() !== "swastik292013@gmail.com";
     const name = currentUser?.name || "JARVIS User";
     const email = currentUser?.email || "Personal workspace";
     const initial = name.trim().charAt(0).toUpperCase() || "J";
@@ -969,6 +970,46 @@ function updateAccountDetails() {
     if (avatar) avatar.textContent = initial;
     const summary = $("profileSummary");
     if (summary) summary.textContent = `${name} · ${email}`;
+}
+
+function configureOwnerAccess() {
+    const card = $("ownerAccessCard");
+    if (card) card.hidden = (currentUser?.email || "").toLowerCase() !== "swastik292013@gmail.com";
+}
+
+async function loadOwnerRecords() {
+    const output = $("ownerRecords");
+    const status = $("ownerStatus");
+    if (!output) return;
+    output.textContent = "Loading owner records...";
+    if (status) status.textContent = "";
+    try {
+        const data = await api("/api/owner/records");
+        output.innerHTML = "";
+        const heading = document.createElement("h3");
+        heading.textContent = `Registered accounts (${data.users?.length || 0})`;
+        output.appendChild(heading);
+        (data.users || []).forEach(user => {
+            const row = document.createElement("p");
+            row.textContent = `${user.name} · ${user.email} · Chats: ${user.chat_count} · Joined: ${user.created_at ? new Date(user.created_at).toLocaleString() : "Unknown"}`;
+            output.appendChild(row);
+        });
+        const loginHeading = document.createElement("h3");
+        loginHeading.textContent = `Recent successful logins (${data.logins?.length || 0})`;
+        output.appendChild(loginHeading);
+        (data.logins || []).forEach(event => {
+            const row = document.createElement("p");
+            row.textContent = `${event.email} · ${event.logged_in_at ? new Date(event.logged_in_at).toLocaleString() : "Unknown time"}`;
+            output.appendChild(row);
+        });
+        const note = document.createElement("p");
+        note.textContent = data.passwords || "Passwords are not visible or stored in readable form.";
+        output.appendChild(note);
+        if (status) status.textContent = "Owner records loaded.";
+    } catch (error) {
+        output.textContent = error.message;
+        if (status) status.textContent = "Could not load owner records.";
+    }
 }
 
 function toggleAccountMenu() {
@@ -1002,14 +1043,6 @@ async function handleAccountAction(action) {
         showView("more");
         return;
     }
-    if (action === "owner") {
-        if ((currentUser?.email || "").toLowerCase() !== "swastik292013@gmail.com") return;
-        closeAccountMenu();
-        showView("owner");
-        loadOwnerActivity();
-        return;
-    }
-
     if (action === "profile") {
         const currentName = currentUser?.name || "";
         const newName = prompt("Enter your display name:", currentName);
@@ -1072,7 +1105,6 @@ function setupEvents() {
     });
 
     $("saveMemory")?.addEventListener("click", saveMemory);
-    $("refreshOwnerActivity")?.addEventListener("click", loadOwnerActivity);
     $("loadMemory")?.addEventListener("click", loadMemory);
 
     $("searchImages")?.addEventListener("click", () => {
@@ -1125,6 +1157,7 @@ function setupEvents() {
     $("mobileOverlay")?.addEventListener("click", closeMobileMenu);
 
     $("clearChats")?.addEventListener("click", clearAllChats);
+    $("loadOwnerRecords")?.addEventListener("click", loadOwnerRecords);
     $("checkHealth")?.addEventListener("click", checkHealth);
     $("editProfile")?.addEventListener("click", editDisplayName);
 
@@ -1150,44 +1183,6 @@ function setupEvents() {
             sendMessage();
         });
     });
-}
-
-
-async function loadOwnerActivity() {
-    const usersBox = $("ownerUsers");
-    const activityBox = $("ownerActivity");
-    if (usersBox) usersBox.textContent = "Loading...";
-    if (activityBox) activityBox.textContent = "Loading...";
-    try {
-        const data = await api("/api/owner/activity?limit=300");
-        const users = data.users || [];
-        const activity = data.activity || [];
-        if (usersBox) {
-            usersBox.replaceChildren();
-            if (!users.length) usersBox.textContent = "No registered users yet.";
-            users.forEach(user => {
-                const row = document.createElement("p");
-                row.className = "owner-record";
-                row.textContent = `${user.name} · ${user.email} · Joined ${user.created_at ? new Date(user.created_at).toLocaleString() : "Unknown"}`;
-                usersBox.appendChild(row);
-            });
-        }
-        if (activityBox) {
-            activityBox.replaceChildren();
-            if (!activity.length) activityBox.textContent = "No login activity yet.";
-            activity.forEach(item => {
-                const row = document.createElement("p");
-                row.className = "owner-record";
-                row.textContent = `${item.name} · ${item.email} · ${item.event} · ${item.created_at ? new Date(item.created_at).toLocaleString() : "Unknown"}`;
-                activityBox.appendChild(row);
-            });
-        }
-        showStatus("ownerStatus", `${users.length} accounts · ${activity.length} activity records`, true);
-    } catch (error) {
-        showStatus("ownerStatus", error.message);
-        if (usersBox) usersBox.textContent = "Could not load records.";
-        if (activityBox) activityBox.textContent = "Could not load records.";
-    }
 }
 
 document.addEventListener("DOMContentLoaded", () => {

@@ -86,7 +86,6 @@
    <button type="button" class="account-menu-item" data-account-action="personalization"><span>✧</span> Personalization</button>
    <button type="button" class="account-menu-item" data-account-action="profile"><span>◉</span> Profile</button>
    <button type="button" class="account-menu-item" data-account-action="settings"><span>⚙</span> Settings</button>
-   <button type="button" class="account-menu-item" data-account-action="owner" id="ownerAccessButton" hidden><span>▣</span> Owner Access</button>
    <div class="account-menu-divider"></div>
    <button type="button" class="account-menu-item" data-account-action="help"><span>?</span> Help</button>
    <button type="button" class="account-menu-item danger" data-account-action="logout"><span>↪</span> Log out</button>
@@ -228,20 +227,6 @@
  </div>
 </div>
 
-<!-- OWNER ACCESS -->
-<div id="ownerView" class="view tool-view">
- <div class="tool-icon">▣</div>
- <p class="eyebrow">ADMINISTRATION</p>
- <h1>Owner Access</h1>
- <p class="muted">Registered accounts and successful login activity. Passwords are never collected or displayed.</p>
- <div class="feature-grid">
-  <article><b>Registered users</b><div id="ownerUsers" class="owner-records">Loading...</div></article>
-  <article><b>Login activity</b><div id="ownerActivity" class="owner-records">Loading...</div></article>
- </div>
- <button class="secondary" id="refreshOwnerActivity">Refresh records</button>
- <p id="ownerStatus" class="small muted" role="status"></p>
-</div>
-
 <!-- MORE -->
 <div id="moreView" class="view tool-view">
  <div class="tool-icon">•••</div>
@@ -262,6 +247,13 @@
    <b>Data & privacy</b>
    <p>Your account's conversations are managed by JARVIS.</p>
    <button class="secondary" id="clearChats">Clear chat history</button>
+  </article>
+  <article id="ownerAccessCard" hidden>
+   <b>Owner Access</b>
+   <p>Private account list and successful login history.</p>
+   <button class="secondary" id="loadOwnerRecords">View owner records</button>
+   <p id="ownerStatus" class="small muted" role="status"></p>
+   <div id="ownerRecords" class="owner-records"></div>
   </article>
   <article>
    <b>System status</b>
