@@ -199,19 +199,38 @@ def extract_answer(data):
 def get_ai_response(messages, user_memory=None, language_mode="auto"):
     """Generate a text or image-aware JARVIS response using OpenRouter."""
 
-    # Deterministic creator answer: this must work even when the AI provider is down.
+    if not isinstance(messages, list) or not messages:
+        raise RuntimeError("No conversation messages were provided.")
+
+    # Deterministic creator answer.
     for item in reversed(messages):
         if not isinstance(item, dict) or item.get("role") != "user":
             continue
+
         content = item.get("content", "")
+
         if isinstance(content, list):
             content = " ".join(
-                str(part.get("text", "")) for part in content
+                str(part.get("text", ""))
+                for part in content
                 if isinstance(part, dict) and part.get("type") == "text"
             )
+
         question = str(content).lower()
-        if re.search(r"\b(who\s+(build|built|made|created|developed|programmed)|who\s+is\s+your\s+(creator|developer|maker|builder))\b", question):
-            return {"answer": "SWASTIK SINGH made me. He is my creator and the person behind JARVIS AI.", "model": "JARVIS Identity"}
+
+        if re.search(
+            r"\b(who\s+(build|built|made|created|developed|programmed)|"
+            r"who\s+is\s+your\s+(creator|developer|maker|builder))\b",
+            question
+        ):
+            return {
+                "answer": (
+                    "SWASTIK SINGH made me. He is my creator "
+                    "and the person behind JARVIS AI."
+                ),
+                "model": "JARVIS Identity"
+            }
+
         break
 
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -222,21 +241,32 @@ def get_ai_response(messages, user_memory=None, language_mode="auto"):
             "Add it to your Render environment variables."
         )
 
-    if not isinstance(messages, list) or not messages:
-        raise RuntimeError("No conversation messages were provided.")
-
     contains_images = has_images(messages)
 
     if contains_images:
-        # The OpenRouter free router filters for models that support image input.
-        primary = os.getenv("OPENROUTER_VISION_MODEL", "openrouter/free").strip()
-        models = [primary] + env_models("OPENROUTER_VISION_FALLBACK_MODELS")
-        models += ["nvidia/nemotron-3.5-super-vl:free"]
+        primary = os.getenv(
+            "OPENROUTER_VISION_MODEL",
+            "openrouter/free"
+        ).strip()
+
+        models = [primary] + env_models(
+            "OPENROUTER_VISION_FALLBACK_MODELS"
+        )
+
+        models += [
+            "nvidia/nemotron-3.5-super-vl:free"
+        ]
 
     else:
-        primary = os.getenv("OPENROUTER_PRIMARY_MODEL", "openrouter/free").strip()
-        models = [primary] + env_models("OPENROUTER_FALLBACK_MODELS")
-        # Keep usable text-generation fallbacks when no custom list is configured.
+        primary = os.getenv(
+            "OPENROUTER_PRIMARY_MODEL",
+            "openrouter/free"
+        ).strip()
+
+        models = [primary] + env_models(
+            "OPENROUTER_FALLBACK_MODELS"
+        )
+
         models += [
             "nvidia/nemotron-3-ultra:free",
             "z-ai/glm-5.3:free",
@@ -251,14 +281,39 @@ def get_ai_response(messages, user_memory=None, language_mode="auto"):
         raise RuntimeError("No AI models are configured.")
 
     system_content = DEFAULT_SYSTEM_PROMPT
+
     language_instructions = {
-        "hinglish": "\n\nLANGUAGE MODE: HINGLISH. Reply in natural Hindi written in Roman letters mixed with common English words. Keep technical terms, code, and proper nouns in English. Do not switch to Devanagari unless explicitly requested.",
-        "hindi": "\n\nLANGUAGE MODE: HINDI. Reply in clear natural Hindi using Devanagari script. Keep code and technical identifiers unchanged.",
-        "english": "\n\nLANGUAGE MODE: ENGLISH. Reply in clear natural English.",
-        "auto": "\n\nLANGUAGE MODE: AUTO. Match the user's language and script."
+        "hinglish": (
+            "\n\nLANGUAGE MODE: HINGLISH. "
+            "Reply in natural Hindi written in Roman letters "
+            "mixed with common English words. Keep technical terms, "
+            "code, and proper nouns in English. Do not switch to "
+            "Devanagari unless explicitly requested."
+        ),
+
+        "hindi": (
+            "\n\nLANGUAGE MODE: HINDI. "
+            "Reply in clear natural Hindi using Devanagari script. "
+            "Keep code and technical identifiers unchanged."
+        ),
+
+        "english": (
+            "\n\nLANGUAGE MODE: ENGLISH. "
+            "Reply in clear natural English."
+        ),
+
+        "auto": (
+            "\n\nLANGUAGE MODE: AUTO. "
+            "Match the user's language and script."
+        )
     }
+
     mode = str(language_mode or "auto").strip().lower()
-    system_content += language_instructions.get(mode, language_instructions["auto"])
+
+    system_content += language_instructions.get(
+        mode,
+        language_instructions["auto"]
+    )
 
     if isinstance(user_memory, str) and user_memory.strip():
         system_content += (
@@ -374,13 +429,14 @@ def get_ai_response(messages, user_memory=None, language_mode="auto"):
                             time.sleep(wait)
                             continue
 
-                    # Try the next configured model.
                     break
 
                 try:
                     data = response.json()
                 except ValueError:
-                    last_error = f"Model {model} returned invalid JSON."
+                    last_error = (
+                        f"Model {model} returned invalid JSON."
+                    )
                     break
 
                 answer = extract_answer(data)
@@ -397,14 +453,18 @@ def get_ai_response(messages, user_memory=None, language_mode="auto"):
                 }
 
             except requests.Timeout:
-                last_error = f"Model {model} request timed out."
+                last_error = (
+                    f"Model {model} request timed out."
+                )
 
                 if attempt == 0:
                     time.sleep(1)
                     continue
 
             except requests.RequestException as error:
-                last_error = f"Network error with {model}: {error}"
+                last_error = (
+                    f"Network error with {model}: {error}"
+                )
 
                 if attempt == 0:
                     time.sleep(1)

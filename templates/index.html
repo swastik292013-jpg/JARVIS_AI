@@ -7,6 +7,10 @@
 <meta name="theme-color" content="#080d18">
 <title>JARVIS AI</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+
+<!-- Google Programmable Search Engine -->
+<script async src="https://cse.google.com/cse.js?cx=067bf05d6231f479c"></script>
+
 </head>
 <body>
 
@@ -16,17 +20,22 @@
   <div class="brand-icon">✦</div>
   <h1>JARVIS <span>AI</span></h1>
   <p class="muted">Your intelligent personal assistant</p>
+
   <div class="auth-tabs">
-   <button id="loginTab" class="primary">Login</button>
-   <button id="registerTab" class="secondary">Create account</button>
+   <button id="loginTab" class="primary" type="button">Login</button>
+   <button id="registerTab" class="secondary" type="button">Create account</button>
   </div>
+
   <form id="authForm">
    <label for="authName" id="nameLabel" hidden>Name</label>
    <input id="authName" placeholder="Your name" autocomplete="name" hidden>
+
    <label for="authEmail">Email</label>
    <input id="authEmail" type="email" placeholder="Email address" autocomplete="email" required>
+
    <label for="authPassword">Password</label>
    <input id="authPassword" type="password" placeholder="Password" autocomplete="current-password" required minlength="8">
+
    <button type="submit" class="primary" id="authSubmit">Login to JARVIS</button>
    <p id="authStatus" class="small muted" role="status"></p>
   </form>
@@ -35,41 +44,46 @@
 
 <div class="app" id="appShell">
 
+<!-- SIDEBAR -->
 <aside class="sidebar" id="sidebar">
  <div class="brand">
   <div class="brand-icon">✦</div>
   <span>JARVIS <b>AI</b></span>
-  <button class="icon-btn collapse" id="closeSide">×</button>
+  <button class="icon-btn collapse" id="closeSide" type="button">×</button>
  </div>
 
- <button class="new-chat" id="newChat"><span>＋</span> New chat</button>
+ <button class="new-chat" id="newChat" type="button">
+  <span>＋</span> New chat
+ </button>
 
  <nav class="nav">
-  <button class="nav-item active" data-view="chat"><span>◉</span> Chat</button>
-  <button class="nav-item" data-view="images"><span>▧</span> Images <small>NEW</small></button>
-  <button class="nav-item" data-view="library"><span>▤</span> Library</button>
-  <button class="nav-item" data-view="plugins"><span>⠿</span> Plugins</button>
-  <button class="nav-item" data-view="memory"><span>🧠</span> Memory</button>
-  <button class="nav-item" data-view="more"><span>•••</span> More</button>
+  <button class="nav-item active" data-view="chat" type="button"><span>◉</span> Chat</button>
+  <button class="nav-item" data-view="images" type="button"><span>▧</span> Images <small>NEW</small></button>
+  <button class="nav-item" data-view="library" type="button"><span>▤</span> Library</button>
+  <button class="nav-item" data-view="plugins" type="button"><span>⠿</span> Plugins</button>
+  <button class="nav-item" data-view="memory" type="button"><span>🧠</span> Memory</button>
+  <button class="nav-item" data-view="more" type="button"><span>•••</span> More</button>
  </nav>
 
  <div class="section-head">
   <span>PINNED</span>
-  <button class="tiny" id="pinInfo">＋</button>
+  <button class="tiny" id="pinInfo" type="button">＋</button>
  </div>
  <div id="pinnedList" class="side-list"></div>
 
  <div class="section-head">
   <span>PROJECTS</span>
-  <button class="tiny" id="addProject">＋</button>
+  <button class="tiny" id="addProject" type="button">＋</button>
  </div>
  <div id="projectList" class="side-list"></div>
 
  <div class="section-head"><span>RECENTS</span></div>
  <div class="chat-history" id="chatHistory"></div>
 
+ <!-- PROFILE -->
  <div class="account-area">
-  <button class="profile" id="profileButton" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
+  <button class="profile" id="profileButton" type="button"
+   aria-haspopup="true" aria-expanded="false" aria-controls="accountMenu">
    <span class="profile-avatar" id="profileAvatar">J</span>
    <span class="profile-identity">
     <strong id="profileName">JARVIS User</strong>
@@ -77,31 +91,43 @@
    </span>
    <span class="dots">•••</span>
   </button>
+
   <div class="account-menu" id="accountMenu" hidden>
    <div class="account-menu-heading">
     <strong id="menuProfileName">JARVIS User</strong>
     <small id="menuProfileEmail">Personal workspace</small>
    </div>
+
    <button type="button" class="account-menu-item" data-account-action="upgrade"><span>✦</span> Upgrade plan</button>
    <button type="button" class="account-menu-item" data-account-action="personalization"><span>✧</span> Personalization</button>
    <button type="button" class="account-menu-item" data-account-action="profile"><span>◉</span> Profile</button>
    <button type="button" class="account-menu-item" data-account-action="settings"><span>⚙</span> Settings</button>
+
    <div class="account-menu-divider"></div>
+
    <button type="button" class="account-menu-item" data-account-action="help"><span>?</span> Help</button>
    <button type="button" class="account-menu-item danger" data-account-action="logout"><span>↪</span> Log out</button>
   </div>
  </div>
- <div class="sidebar-foot"><i></i> JARVIS SYSTEM ONLINE <span>v3.0</span></div>
+
+ <div class="sidebar-foot">
+  <i></i> JARVIS SYSTEM ONLINE <span>v3.0</span>
+ </div>
 </aside>
 
 <div class="mobile-overlay" id="mobileOverlay"></div>
 
+<!-- MAIN -->
 <main class="main">
+
 <header class="topbar">
- <button class="menu-button" id="menuButton">☰</button>
+ <button class="menu-button" id="menuButton" type="button">☰</button>
+
  <div class="topbar-title" id="topTitle">JARVIS Assistant</div>
+
  <div class="top-actions">
   <span class="model-indicator">✦ HYBRID AI</span>
+
   <label class="language-control" for="languageMode" title="Choose JARVIS response language">
    <span>LANG</span>
    <select id="languageMode" aria-label="JARVIS response language">
@@ -111,56 +137,96 @@
     <option value="english">English</option>
    </select>
   </label>
-  <button class="icon-btn" id="themeButton">◐</button>
+
+  <button class="icon-btn" id="themeButton" type="button">◐</button>
  </div>
 </header>
 
 <section class="chat-area" id="chatArea">
 
-<!-- CHAT -->
+<!-- CHAT VIEW -->
 <div id="chatView" class="view active">
  <div class="welcome" id="welcome">
   <div class="welcome-orb">✦</div>
   <p class="eyebrow">YOUR INTELLIGENT ASSISTANT</p>
+
   <h1>At your service.<br><span>What shall we work on?</span></h1>
-  <p class="welcome-description">Ask questions, explore ideas, or build something amazing.</p>
+
+  <p class="welcome-description">
+   Ask questions, explore ideas, or build something amazing.
+  </p>
+
   <div class="suggestions">
-   <button class="suggestion" data-prompt="Explain artificial intelligence simply.">
-    <span>🧠</span><div><strong>Learn something</strong><small>Understand a complex topic</small></div>
+   <button class="suggestion" data-prompt="Explain artificial intelligence simply." type="button">
+    <span>🧠</span>
+    <div><strong>Learn something</strong><small>Understand a complex topic</small></div>
    </button>
-   <button class="suggestion" data-prompt="Help me build a Python project.">
-    <span>💻</span><div><strong>Write code</strong><small>Create a programming project</small></div>
+
+   <button class="suggestion" data-prompt="Help me build a Python project." type="button">
+    <span>💻</span>
+    <div><strong>Write code</strong><small>Create a programming project</small></div>
    </button>
-   <button class="suggestion" data-prompt="Give me some creative project ideas.">
-    <span>💡</span><div><strong>Get creative</strong><small>Discover new possibilities</small></div>
+
+   <button class="suggestion" data-prompt="Give me some creative project ideas." type="button">
+    <span>💡</span>
+    <div><strong>Get creative</strong><small>Discover new possibilities</small></div>
    </button>
-   <button class="suggestion" data-prompt="Help me make a study plan.">
-    <span>📚</span><div><strong>Study smarter</strong><small>Organize your learning</small></div>
+
+   <button class="suggestion" data-prompt="Help me make a study plan." type="button">
+    <span>📚</span>
+    <div><strong>Study smarter</strong><small>Organize your learning</small></div>
    </button>
   </div>
  </div>
+
  <div class="messages" id="messages"></div>
 </div>
 
 <!-- IMAGE SEARCH -->
 <div id="imagesView" class="view tool-view">
  <div class="tool-icon">▧</div>
- <p class="eyebrow">WEB IMAGE DISCOVERY</p>
+ <p class="eyebrow">GOOGLE IMAGE SEARCH</p>
  <h1>Find images online</h1>
- <p class="muted">Search openly licensed images online. Browse multiple pages of results. No AI image generation.</p>
+
+ <p class="muted">
+  Search images online using Google and browse additional image sources.
+  Check the original source and image licence before reuse.
+ </p>
+
  <div class="tool-card">
-  <label for="imagePrompt">What image are you looking for?</label>
+
+  <!-- EXISTING JARVIS IMAGE SEARCH -->
+  <label for="imagePrompt">Search images using JARVIS</label>
+
   <div class="search-row">
-   <input id="imagePrompt" maxlength="180" placeholder="Futuristic city, solar system, cats...">
-   <button class="primary" id="searchImages">Search images</button>
+   <input id="imagePrompt" maxlength="180"
+    placeholder="Futuristic city, solar system, cats...">
+
+   <button class="primary" id="searchImages" type="button">
+    Search images
+   </button>
   </div>
+
   <p id="imageNotice" class="muted small" role="status"></p>
   <div id="imageResults" class="image-results"></div>
+
   <div class="image-pagination">
-   <button class="secondary" id="previousImages" disabled>← Previous</button>
+   <button class="secondary" id="previousImages" type="button" disabled>← Previous</button>
    <span id="imagePageLabel">Page 1</span>
-   <button class="secondary" id="nextImages" disabled>Next →</button>
+   <button class="secondary" id="nextImages" type="button" disabled>Next →</button>
   </div>
+
+  <div class="account-menu-divider"></div>
+
+  <!-- GOOGLE IMAGE SEARCH -->
+  <h2>Google Images</h2>
+
+  <p class="muted small">
+   Search directly using Google Programmable Search Engine.
+  </p>
+
+  <div class="gcse-search"></div>
+
  </div>
 </div>
 
@@ -181,31 +247,36 @@
  <p class="muted">Tools available in your workspace.</p>
 
  <div class="feature-grid">
+
   <article>
    <b>Web search</b>
    <p>Search the web for useful information.</p>
    <span class="tag">AVAILABLE</span>
+
    <div class="search-row">
     <input id="webQuery" placeholder="Search the web...">
-    <button class="secondary" id="webSearchButton">Search</button>
+    <button class="secondary" id="webSearchButton" type="button">Search</button>
    </div>
+
    <div id="webResults" class="web-results"></div>
   </article>
 
   <article>
    <b>Image search</b>
-   <p>Find openly licensed images online.</p>
+   <p>Find images online.</p>
    <span class="tag">AVAILABLE</span>
-   <button class="secondary" id="openImageSearch">Open image search</button>
+   <button class="secondary" id="openImageSearch" type="button">Open image search</button>
   </article>
 
   <article>
    <b>Document analysis</b>
    <p>Upload TXT, PDF or DOCX documents.</p>
    <span class="tag">AVAILABLE</span>
+
    <input type="file" id="documentFile" accept=".txt,.pdf,.docx">
    <input id="fileQuestion" placeholder="What should JARVIS do with it?">
-   <button class="secondary" id="analyzeFile">Analyze document</button>
+
+   <button class="secondary" id="analyzeFile" type="button">Analyze document</button>
    <p id="fileStatus" class="small muted"></p>
   </article>
 
@@ -214,8 +285,9 @@
    <p>Speak to JARVIS and hear spoken replies.</p>
    <span class="tag">AVAILABLE</span>
    <p id="voiceStatus" class="small muted">Voice is ready when supported.</p>
-   <button class="secondary" id="voiceTest">Test voice</button>
+   <button class="secondary" id="voiceTest" type="button">Test voice</button>
   </article>
+
  </div>
 </div>
 
@@ -224,14 +296,22 @@
  <div class="tool-icon">🧠</div>
  <p class="eyebrow">PERSONALIZATION</p>
  <h1>JARVIS Memory</h1>
- <p class="muted">Information saved here can help JARVIS personalize future conversations.</p>
+
+ <p class="muted">
+  Information saved here can help JARVIS personalize future conversations.
+ </p>
+
  <div class="tool-card">
   <label for="memoryText">Your saved memory</label>
-  <textarea id="memoryText" maxlength="12000" placeholder="Tell JARVIS what information it should remember..."></textarea>
+
+  <textarea id="memoryText" maxlength="12000"
+   placeholder="Tell JARVIS what information it should remember..."></textarea>
+
   <div class="search-row">
-   <button class="primary" id="saveMemory">Save memory</button>
-   <button class="secondary" id="loadMemory">Refresh</button>
+   <button class="primary" id="saveMemory" type="button">Save memory</button>
+   <button class="secondary" id="loadMemory" type="button">Refresh</button>
   </div>
+
   <p id="memoryStatus" class="small muted" role="status"></p>
  </div>
 </div>
@@ -241,22 +321,28 @@
  <div class="tool-icon">•••</div>
  <p class="eyebrow">WORKSPACE</p>
  <h1>More</h1>
+
  <div class="feature-grid">
+
   <article>
    <b>Appearance</b>
    <p>Switch between dark and light themes.</p>
-   <button class="secondary" id="moreTheme">Toggle theme</button>
+   <button class="secondary" id="moreTheme" type="button">Toggle theme</button>
   </article>
+
   <article>
    <b>Profile</b>
    <p id="profileSummary">Personal workspace settings.</p>
-   <button class="secondary" id="editProfile">Edit display name</button>
+   <button class="secondary" id="editProfile" type="button">Edit display name</button>
   </article>
+
   <article>
    <b>Data & privacy</b>
    <p>Your account's conversations are managed by JARVIS.</p>
-   <button class="secondary" id="clearChats">Clear chat history</button>
+   <button class="secondary" id="clearChats" type="button">Clear chat history</button>
   </article>
+
+  <!-- OWNER ACCESS -->
   <section id="ownerAccessCard" class="owner-panel" hidden aria-labelledby="ownerPanelTitle">
    <div class="owner-panel-head">
     <div>
@@ -266,20 +352,27 @@
     </div>
     <span class="owner-shield">OWNER</span>
    </div>
+
    <div class="owner-toolbar">
     <span class="owner-privacy">🔒 Visible only to the authorized owner account</span>
     <button class="primary" id="loadOwnerRecords" type="button">Load records</button>
    </div>
+
    <p id="ownerStatus" class="small muted" role="status" aria-live="polite"></p>
    <div id="ownerRecords" class="owner-records"></div>
-   <p class="owner-footnote">Security: passwords are never displayed. JARVIS stores password hashes, not readable passwords.</p>
+
+   <p class="owner-footnote">
+    Security: passwords are never displayed. JARVIS stores password hashes, not readable passwords.
+   </p>
   </section>
+
   <article>
    <b>System status</b>
    <p>JARVIS web app and AI service status.</p>
-   <button class="secondary" id="checkHealth">Check status</button>
+   <button class="secondary" id="checkHealth" type="button">Check status</button>
    <p id="healthResult" class="small muted"></p>
   </article>
+
  </div>
 </div>
 
@@ -287,15 +380,21 @@
 
 <!-- CHAT COMPOSER -->
 <footer class="composer-section" id="composerSection">
+
  <div id="attachmentPreview" class="attachment-preview"></div>
 
  <div class="composer">
-  <button id="attachButton" class="icon-btn" title="Attach files">＋</button>
-  <input id="fileInput" type="file" multiple hidden accept=".txt,.pdf,.docx,.png,.jpg,.jpeg,.webp">
+  <button id="attachButton" class="icon-btn" title="Attach files" type="button">＋</button>
+
+  <input id="fileInput" type="file" multiple hidden
+   accept=".txt,.pdf,.docx,.png,.jpg,.jpeg,.webp">
+
   <textarea id="messageInput" placeholder="Message JARVIS..." rows="1" maxlength="12000"></textarea>
-  <button id="micButton" class="send-button mic-button" title="Voice input">🎙</button>
-  <button id="sendButton" class="send-button" aria-label="Send message">↑</button>
+
+  <button id="micButton" class="send-button mic-button" title="Voice input" type="button">🎙</button>
+  <button id="sendButton" class="send-button" aria-label="Send message" type="button">↑</button>
  </div>
+
  <p class="disclaimer">JARVIS can make mistakes. Verify important information.</p>
 </footer>
 
@@ -303,5 +402,6 @@
 </div>
 
 <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+
 </body>
 </html>
