@@ -497,6 +497,9 @@ async function sendMessage() {
         });
 
         addMessage("assistant", reply);
+        if (response.warning) {
+            addMessage("assistant", `Notice: ${response.warning}`);
+        }
         loadChats();
 
     } catch (error) {
@@ -980,35 +983,81 @@ function configureOwnerAccess() {
 async function loadOwnerRecords() {
     const output = $("ownerRecords");
     const status = $("ownerStatus");
+    const button = $("loadOwnerRecords");
     if (!output) return;
-    output.textContent = "Loading owner records...";
+
+    output.replaceChildren();
+    output.textContent = "Loading secure owner records...";
     if (status) status.textContent = "";
+    if (button) { button.disabled = true; button.textContent = "Loading..."; }
+
     try {
         const data = await api("/api/owner/records");
-        output.innerHTML = "";
-        const heading = document.createElement("h3");
-        heading.textContent = `Registered accounts (${data.users?.length || 0})`;
-        output.appendChild(heading);
-        (data.users || []).forEach(user => {
-            const row = document.createElement("p");
-            row.textContent = `${user.name} · ${user.email} · Chats: ${user.chat_count} · Joined: ${user.created_at ? new Date(user.created_at).toLocaleString() : "Unknown"}`;
-            output.appendChild(row);
+        output.replaceChildren();
+
+        const users = Array.isArray(data.users) ? data.users : [];
+        const logins = Array.isArray(data.logins) ? data.logins : [];
+        const summary = document.createElement("div");
+        summary.className = "owner-stats";
+        [[users.length, "Registered accounts"], [logins.length, "Successful sign-ins"]].forEach(([value, label]) => {
+            const stat = document.createElement("div");
+            stat.className = "owner-stat";
+            const number = document.createElement("strong");
+            number.textContent = String(value);
+            const caption = document.createElement("span");
+            caption.textContent = label;
+            stat.append(number, caption);
+            summary.appendChild(stat);
         });
-        const loginHeading = document.createElement("h3");
-        loginHeading.textContent = `Recent successful logins (${data.logins?.length || 0})`;
-        output.appendChild(loginHeading);
-        (data.logins || []).forEach(event => {
-            const row = document.createElement("p");
-            row.textContent = `${event.email} · ${event.logged_in_at ? new Date(event.logged_in_at).toLocaleString() : "Unknown time"}`;
-            output.appendChild(row);
-        });
-        const note = document.createElement("p");
-        note.textContent = data.passwords || "Passwords are not visible or stored in readable form.";
-        output.appendChild(note);
-        if (status) status.textContent = "Owner records loaded.";
+        output.appendChild(summary);
+
+        const makeSection = (title, rows, formatter, emptyText) => {
+            const section = document.createElement("section");
+            section.className = "owner-record-section";
+            const heading = document.createElement("h3");
+            heading.textContent = title;
+            section.appendChild(heading);
+            if (!rows.length) {
+                const empty = document.createElement("p");
+                empty.className = "owner-empty";
+                empty.textContent = emptyText;
+                section.appendChild(empty);
+            } else {
+                rows.forEach(record => {
+                    const item = document.createElement("div");
+                    item.className = "owner-record-row";
+                    const primary = document.createElement("strong");
+                    const secondary = document.createElement("span");
+                    const meta = document.createElement("small");
+                    const values = formatter(record);
+                    primary.textContent = values[0];
+                    secondary.textContent = values[1];
+                    meta.textContent = values[2];
+                    item.append(primary, secondary, meta);
+                    section.appendChild(item);
+                });
+            }
+            output.appendChild(section);
+        };
+
+        makeSection("Registered accounts", users, user => [
+            user.name || "Unnamed account",
+            user.email || "No email",
+            `${user.chat_count || 0} chats · Joined ${user.created_at ? new Date(user.created_at).toLocaleString() : "date unavailable"}`
+        ], "No registered accounts found.");
+
+        makeSection("Successful sign-ins", logins, event => [
+            event.email || "Unknown account",
+            "Successful login",
+            event.logged_in_at ? new Date(event.logged_in_at).toLocaleString() : "Time unavailable"
+        ], "No successful sign-ins recorded yet. New sign-ins appear after this feature is deployed.");
+
+        if (status) status.textContent = "Owner records loaded securely.";
     } catch (error) {
         output.textContent = error.message;
         if (status) status.textContent = "Could not load owner records.";
+    } finally {
+        if (button) { button.disabled = false; button.textContent = "Refresh records"; }
     }
 }
 

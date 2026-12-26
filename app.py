@@ -275,10 +275,9 @@ def safe_ai_response(messages, user_memory=""):
         if "OPENROUTER_VISION_MODEL" in str(error):
             raise RuntimeError(str(error)) from error
 
-        raise RuntimeError(
-            "AI service is temporarily unavailable. "
-            "Please check your OpenRouter configuration and try again."
-        ) from error
+        # Keep the provider's safe diagnostic text so the UI can distinguish
+        # invalid credentials, exhausted limits, model errors and timeouts.
+        raise RuntimeError(f"AI service error: {error}") from error
 
     if not isinstance(result, dict):
         raise RuntimeError("Invalid response from AI engine.")
@@ -912,13 +911,20 @@ def chat():
         except (ValueError, TypeError):
             return json_error("Invalid chat ID.")
 
-        chat_record = Chat.query.filter_by(
-            id=chat_id,
-            user_id=user.id
-        ).first()
+        try:
+            chat_record = Chat.query.filter_by(
+                id=chat_id,
+                user_id=user.id
+            ).first()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Could not load requested chat record; continuing without history update")
+            chat_record = None
 
         if not chat_record:
-            return json_error("Chat not found.", 404)
+            # If the lookup failed because the database is temporarily unavailable,
+            # continue as a new chat instead of failing the user's AI request.
+            app.logger.warning("Requested chat %s was not found; creating a fresh chat record if possible", chat_id)
 
     try:
         result = safe_ai_response(
@@ -928,53 +934,47 @@ def chat():
 
         reply = result["answer"]
 
-        # Replace image Base64 with placeholders before saving.
-        saved_messages = persistable_messages(clean_messages)
+        # Save the conversation separately from generating the answer.
+        # A database/history problem must not turn a valid AI answer into HTTP 500.
+        saved_chat_id = chat_record.id if chat_record else None
+        save_warning = None
+        try:
+            saved_messages = persistable_messages(clean_messages)
+            saved_messages.append({"role": "assistant", "content": reply})
 
-        saved_messages.append({
-            "role": "assistant",
-            "content": reply
-        })
-
-        if not chat_record:
-            first_message = next(
-                (
-                    message_text(message["content"])
-                    for message in clean_messages
-                    if message["role"] == "user"
-                ),
-                "New Chat"
-            )
-
-            title = first_message.strip()[:70] or "Image Chat"
-
-            chat_record = Chat(
-                user_id=user.id,
-                title=title,
-                messages_json=json.dumps(
-                    saved_messages,
-                    ensure_ascii=False
+            if not chat_record:
+                first_message = next(
+                    (message_text(message["content"]) for message in clean_messages
+                     if message["role"] == "user"),
+                    "New Chat"
                 )
-            )
+                title = first_message.strip()[:70] or "Image Chat"
+                chat_record = Chat(
+                    user_id=user.id,
+                    title=title,
+                    messages_json=json.dumps(saved_messages, ensure_ascii=False)
+                )
+                db.session.add(chat_record)
+            else:
+                chat_record.messages_json = json.dumps(saved_messages, ensure_ascii=False)
 
-            db.session.add(chat_record)
+            chat_record.updated_at = datetime.now(timezone.utc)
+            db.session.commit()
+            saved_chat_id = chat_record.id
+        except Exception as save_error:
+            db.session.rollback()
+            app.logger.exception("Chat answer generated, but conversation could not be saved")
+            save_warning = "Your answer was generated, but this conversation could not be saved. Check the Render database connection."
 
-        else:
-            chat_record.messages_json = json.dumps(
-                saved_messages,
-                ensure_ascii=False
-            )
-
-        chat_record.updated_at = datetime.now(timezone.utc)
-
-        db.session.commit()
-
-        return jsonify({
+        response_data = {
             "success": True,
             "reply": reply,
-            "model": result["model"],
-            "chat_id": chat_record.id
-        })
+            "model": result.get("model", "OpenRouter"),
+            "chat_id": saved_chat_id
+        }
+        if save_warning:
+            response_data["warning"] = save_warning
+        return jsonify(response_data)
 
     except RuntimeError as error:
         db.session.rollback()
@@ -1043,19 +1043,21 @@ def search_wikimedia_images(query, page=1):
         "https://commons.wikimedia.org/w/api.php",
         params={
             "action": "query", "format": "json", "generator": "search",
-            "gsrsearch": f"filetype:bitmap {query}", "gsrnamespace": 6,
-            "gsrlimit": 20, "gsroffset": (page - 1) * 20,
+            "gsrsearch": query, "gsrnamespace": 6,
+            "gsrsort": "relevance", "gsrlimit": 20,
+            "gsroffset": (page - 1) * 20,
             "prop": "imageinfo", "iiprop": "url|extmetadata",
-            "iiurlwidth": 640
+            "iiurlwidth": 640, "origin": "*", "formatversion": 2
         },
-        headers={"User-Agent": "JARVIS-AI/1.0 (image search)"},
+        headers={"User-Agent": "JARVIS-AI/1.1 (image search; contact: support@jarvis-ai.app)"},
         timeout=20
     )
     response.raise_for_status()
     payload = response.json()
-    pages = (payload.get("query") or {}).get("pages") or {}
+    pages = (payload.get("query") or {}).get("pages") or []
     results = []
-    for item in pages.values():
+    page_items = pages if isinstance(pages, list) else pages.values()
+    for item in page_items:
         info_list = item.get("imageinfo") or []
         if not info_list:
             continue

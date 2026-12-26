@@ -248,13 +248,23 @@
    <p>Your account's conversations are managed by JARVIS.</p>
    <button class="secondary" id="clearChats">Clear chat history</button>
   </article>
-  <article id="ownerAccessCard" hidden>
-   <b>Owner Access</b>
-   <p>Private account list and successful login history.</p>
-   <button class="secondary" id="loadOwnerRecords">View owner records</button>
-   <p id="ownerStatus" class="small muted" role="status"></p>
+  <section id="ownerAccessCard" class="owner-panel" hidden aria-labelledby="ownerPanelTitle">
+   <div class="owner-panel-head">
+    <div>
+     <p class="eyebrow">RESTRICTED CONSOLE</p>
+     <h2 id="ownerPanelTitle">Owner Access</h2>
+     <p>Private account directory and successful sign-in history.</p>
+    </div>
+    <span class="owner-shield">OWNER</span>
+   </div>
+   <div class="owner-toolbar">
+    <span class="owner-privacy">🔒 Visible only to the authorized owner account</span>
+    <button class="primary" id="loadOwnerRecords" type="button">Load records</button>
+   </div>
+   <p id="ownerStatus" class="small muted" role="status" aria-live="polite"></p>
    <div id="ownerRecords" class="owner-records"></div>
-  </article>
+   <p class="owner-footnote">Security: passwords are never displayed. JARVIS stores password hashes, not readable passwords.</p>
+  </section>
   <article>
    <b>System status</b>
    <p>JARVIS web app and AI service status.</p>
